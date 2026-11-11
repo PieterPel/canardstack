@@ -57,13 +57,20 @@ def main() -> None:
 
     # (stack, users) -> records -> (started, query results)
     runs: Dict[Tuple[str, int], Dict[int, Tuple[str, dict]]] = defaultdict(dict)
+    busy: List[str] = []  # runs measured while the host was oversubscribed
     for path in sorted(args.results.glob("*.json")):
         data = json.loads(path.read_text())
         workload = data.get("workload", {})
         if workload.get("intents") not in ("all", "scale") or clients not in data.get("queries", {}):
             continue
         key = (data["stack"], workload.get("users", 0))
-        runs[key][workload["records"]] = (data["started"], data["queries"][clients])
+        load = data.get("environment", {}).get("host_load")
+        newest = runs[key].get(workload["records"])
+        if newest is None or data["started"] >= newest[0]:
+            runs[key][workload["records"]] = (data["started"], data["queries"][clients])
+            busy = [b for b in busy if b != f"{key} {workload['records']}"]
+            if load and load["max"] > load["cores"]:
+                busy.append(f"{key} {workload['records']}")
 
     stacks = sorted(s for (s, u) in runs if u == args.users)
     if not stacks:
@@ -108,6 +115,11 @@ def main() -> None:
                 else:
                     row.append(f"{s} n/a")
             print(f"  {q:24s} " + "  ".join(row))
+        print()
+    if busy:
+        print("runs measured while the host load exceeded its cores (their timings include other work):")
+        for b in busy:
+            print(f"  {b}")
         print()
     if failures:
         print("* partial, err and wrong cells (first failure):")

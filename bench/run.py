@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import statistics
 import subprocess
@@ -146,6 +147,27 @@ def sync_vm_clock(tolerance: float = 2.0, limit: float = 10.0) -> Optional[float
     return skew
 
 
+def wait_for_quiet_host(max_load: float, timeout: float) -> float:
+    """Wait until the host's one-minute load average is at most `max_load`, and return it.
+
+    The stacks run in a VM on this machine, so anything else the machine is doing (a compile, another
+    benchmark) is taken out of their CPU and lands in the latencies: a loaded host made the same code
+    look twice as slow. Refuses to run, rather than measuring noise, when it never gets quiet."""
+    if max_load <= 0:
+        return os.getloadavg()[0]
+    deadline = time.time() + timeout
+    while True:
+        load = os.getloadavg()[0]
+        if load <= max_load:
+            print(f"host load {load:.1f} (at most {max_load:.1f} to start)")
+            return load
+        if time.time() >= deadline:
+            raise SystemExit(f"the host stayed busy (load {load:.1f}, wanted at most {max_load:.1f}) for "
+                             f"{timeout:.0f}s: timings would measure the other work; wait, or pass --max-host-load 0")
+        print(f"host load {load:.1f} is above {max_load:.1f}; waiting", flush=True)
+        time.sleep(30)
+
+
 def git_revision() -> Dict[str, object]:
     def git(*args: str) -> str:
         return subprocess.run(["git", *args], cwd=HERE, capture_output=True, text=True).stdout.strip()
@@ -176,6 +198,7 @@ class StatsSampler(threading.Thread):
         self.project = project
         self.samples: List[Dict[str, Tuple[float, float]]] = []
         self.background: List[float] = []  # summed CPU % of containers outside this stack
+        self.load: List[float] = []  # the host's one-minute load average at each sample
         self.stop = threading.Event()
 
     def run(self) -> None:
@@ -188,6 +211,7 @@ class StatsSampler(threading.Thread):
                 rows = json.loads(out.stdout)
             except ValueError:
                 continue
+            self.load.append(os.getloadavg()[0])
             self.samples.append({
                 row["name"]: (float(str(row["cpu_percent"]).rstrip("%") or 0),
                               to_mb(str(row.get("mem_usage", "0")).split("/")[0]))
@@ -409,12 +433,20 @@ def main() -> None:
     ap.add_argument("--warmup-rounds", type=int, default=1, help="discarded rounds before timing")
     ap.add_argument("--clients", type=int, nargs="+", default=[1, 4])
     ap.add_argument("--visibility-timeout", type=float, default=120)
+    ap.add_argument("--max-host-load", type=float, default=None,
+                    help="wait for the host's one-minute load average to be at most this before starting "
+                         "(default: half the cores; 0 does not wait)")
+    ap.add_argument("--quiet-timeout", type=float, default=1800,
+                    help="seconds to wait for a quiet host before giving up")
     ap.add_argument("--manage", action="store_true", help="down -v, up -d, then wait for readiness")
     ap.add_argument("--keep-up", action="store_true")
     ap.add_argument("--out", type=Path, default=HERE / "results")
     args = ap.parse_args()
 
     backend = BACKENDS[args.stack]()
+    cores = os.cpu_count() or 1
+    max_load = args.max_host_load if args.max_host_load is not None else cores / 2
+    load_start = wait_for_quiet_host(max_load, args.quiet_timeout)
     clock_skew_start = sync_vm_clock()
     if args.manage:
         compose(backend, "down", "-v")
@@ -443,6 +475,10 @@ def main() -> None:
     queries = {f"clients_{c}": query_suite(selected, workload, args.repeats, c, args.rounds, args.warmup_rounds)
                for c in args.clients}
     sampler.stop.set()
+    load_during = sampler.load or [load_start]
+    if max(load_during) > cores:
+        print(f"WARNING: the host load reached {max(load_during):.1f} on {cores} cores during the run; "
+              "its timings include other work")
     clock_skew_end = vm_clock_skew()
     if clock_skew_end is not None and abs(clock_skew_end) > 10:
         print(f"WARNING: the VM clock drifted to {clock_skew_end:+.0f}s during the run; its results are suspect")
@@ -463,6 +499,8 @@ def main() -> None:
             "note": "one benchmark stack at a time on the same VM; containers outside the stack "
                     "(a developer compose stack) may be running, see background_cpu_pct_mean",
             "vm_clock_skew_s": {"start": clock_skew_start, "end": clock_skew_end},
+            "host_load": {"cores": cores, "start": load_start, "mean": statistics.fmean(load_during),
+                          "max": max(load_during)},
             "grafana_in_path": False, "collector_in_path": False,
         },
         "unsupported": backend.unsupported,

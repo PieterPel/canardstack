@@ -1,0 +1,61 @@
+VM clock skew +0.26s
+Error: no container with name or ID "bench-canardstack-pg_init_1" found: no such container
+Error: no container with name or ID "bench-canardstack-pg_postgres_1" found: no such container
+Error: no container with name or ID "bench-canardstack-pg_ingest_1" found: no such container
+Error: no container with name or ID "bench-canardstack-pg_canardstack_1" found: no such container
+Error: no container with ID or name "bench-canardstack-pg_canardstack_1" found: no such container
+Error: no container with ID or name "bench-canardstack-pg_ingest_1" found: no such container
+Error: no container with ID or name "bench-canardstack-pg_postgres_1" found: no such container
+Error: no container with ID or name "bench-canardstack-pg_init_1" found: no such container
+Error: unable to find pod "pod_bench-canardstack-pg": no such pod
+f7bbaec1bd0330a8dba26f03e05f421bb3c8b807bb41873df3c3b0c3d1083d8f
+8c73ede94eae627fa95bd9e82d6a2bd533bdb758a0da0132e463486862340e32
+bbdfc26f27f4b2fecdc289b63295a0228cab33657a7b859afe54dc78d184dd1d
+cd7ef05d4e98d81f985b2dc985cda98ee0867ce990e6ee2d40bf4ef0e8e8bf0e
+bf4e63252da53f1b53f56a19029d4f03c60b67f13e5af14b2b267e0ceab4858a
+33b80f360df6655422e194e028b6babc14babda0081fb9e5db0b746811722796
+c4d3a8938ad579936e4979bd05b5d7aa671ab244bc565bac2e2b4b0e81118a0b
+010e7e89e283720c1618a9b12b2ef7f5d3ec40d4aa589c7ecea9b9ea790ab798
+95a75d0f8eddc8a9bd95b58a567ec3e399b93be46bec09baaeb2536226d02725
+bench-canardstack-pg_init_1
+bench-canardstack-pg_postgres_1
+bench-canardstack-pg_ingest_1
+bench-canardstack-pg_canardstack_1
+ingest logs: 24.48s {'202': 5000}
+ingest metrics: 25.86s {'202': 5000}
+ingest traces: 58.66s {'202': 5000}
+visibility logs: {'visible_seconds_after_accept': 85.0010290145874, 'timed_out': False}
+visibility metrics: {'visible_seconds_after_accept': 63.74530482292175, 'timed_out': False}
+visibility traces: {'visible_seconds_after_accept': 6.150854825973511, 'timed_out': False}
+settle: log_count_over_time=91.6s, log_count_all=92.3s, log_count_by_service=93.6s, log_regex_count=96.9s, log_newest=97.4s, metric_sum_over_time=74.0s, metric_count_over_time=76.1s, metric_max_counter=77.8s, metric_sum_all=79.0s, trace_search=25.9s
+query log_lines        ok=15/15 wrong=0 err=0 p50=42.5ms rounds p50 31.4-45.9
+query log_error_lines  ok=15/15 wrong=0 err=0 p50=44.3ms rounds p50 43.7-46.3
+query gauge_range_max  ok=15/15 wrong=0 err=0 p50=323.5ms rounds p50 309.8-378.5
+query gauge_last       ok=15/15 wrong=0 err=0 p50=88.4ms rounds p50 86.0-90.2
+query sum_last         ok=15/15 wrong=0 err=0 p50=85.8ms rounds p50 77.5-180.4
+query gauge_points     ok=15/15 wrong=0 err=0 p50=382.3ms rounds p50 331.6-407.8
+query trace_by_id      ok=15/15 wrong=0 err=0 p50=194.8ms rounds p50 193.9-199.3
+query log_count_over_time ok=15/15 wrong=0 err=0 p50=135.4ms rounds p50 126.9-146.0
+query log_count_all    ok=15/15 wrong=0 err=0 p50=151.0ms rounds p50 148.8-151.2
+query log_count_by_service ok=15/15 wrong=0 err=0 p50=141.2ms rounds p50 130.7-147.5
+query log_regex_count  ok=15/15 wrong=0 err=0 p50=310.0ms rounds p50 305.2-354.9
+query log_newest       ok=15/15 wrong=0 err=0 p50=97.4ms rounds p50 91.8-101.0
+query metric_sum_over_time ok=15/15 wrong=0 err=0 p50=352.7ms rounds p50 300.0-519.3
+query metric_count_over_time ok=15/15 wrong=0 err=0 p50=367.9ms rounds p50 332.5-371.8
+query metric_max_counter ok=15/15 wrong=0 err=0 p50=303.2ms rounds p50 302.7-310.7
+query metric_sum_all   ok=15/15 wrong=0 err=0 p50=233.9ms rounds p50 220.1-243.0
+query trace_search     ok=15/15 wrong=0 err=0 p50=1003.9ms rounds p50 994.8-1091.4
+wrote /Users/pieterpel/home/private-projects/canardstack/bench/results/canardstack-pg-20261111T093747.json
+bench-canardstack-pg_init_1
+bench-canardstack-pg_canardstack_1
+bench-canardstack-pg_ingest_1
+bench-canardstack-pg_postgres_1
+bench-canardstack-pg_canardstack_1
+bench-canardstack-pg_ingest_1
+bench-canardstack-pg_postgres_1
+bench-canardstack-pg_init_1
+bench-canardstack-pg_ducklake-data
+bench-canardstack-pg_canardstack-data
+bench-canardstack-pg_pg-data
+bf4e63252da53f1b53f56a19029d4f03c60b67f13e5af14b2b267e0ceab4858a
+bench-canardstack-pg_default
