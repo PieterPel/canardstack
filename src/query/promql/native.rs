@@ -237,7 +237,7 @@ impl Ev<'_> {
         let off = offset_ms(&ms.vs);
         let mut out = Vec::new();
         for raw in self
-            .raw(&ms.vs, range)?
+            .raw_matrix(&ms.vs, range)?
             .iter()
             .filter(|r| !r.hists.is_empty())
         {

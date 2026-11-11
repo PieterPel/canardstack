@@ -15,16 +15,93 @@ pub(super) struct Req {
     pub(super) key: String,
     vs: VectorSelector,
     window_ms: i64,
+    mode: Mode,
+}
+
+/// What a request needs from the stored samples.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    /// Every sample of the window.
+    Plain,
     /// An instant selector at the top level of the query, which only ever looks at the newest sample
     /// at or before each step: the database then keeps one sample per series and step instead of every
     /// sample of the lookback window. Not inside a subquery, whose steps are finer than the grid's.
-    reduce: bool,
+    Newest,
+    /// A matrix selector under `count_over_time`, `sum_over_time` and the like at the top level: the
+    /// database returns, per series, a count, sum, minimum, maximum and last sample for each time
+    /// bucket, and the windows are combinations of buckets. See [`bucket_layout`].
+    Partial,
+}
+
+impl Mode {
+    fn suffix(self) -> &'static str {
+        match self {
+            Mode::Plain => "",
+            Mode::Newest => "r",
+            Mode::Partial => "p",
+        }
+    }
+}
+
+/// The aggregates of the samples of one series that fall in one time bucket.
+pub(super) struct Partial {
+    pub(super) bucket: i64,
+    pub(super) count: u64,
+    pub(super) sum: f64,
+    /// Minimum and maximum without NaNs: `+inf` and `-inf` when every sample is NaN, which is what
+    /// folding `f64::min` and `f64::max` over such a window gives.
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) last: f64,
+}
+
+/// The most buckets one series may span in a partial fetch; a layout beyond it reads the samples.
+const MAX_BUCKETS: i64 = 1_000_000;
+
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        a
+    } else {
+        gcd(b, a % b)
+    }
+}
+
+/// Buckets as wide as the greatest common divisor of the step and the range make every window edge a
+/// bucket edge: bucket `b` holds the samples in `(origin + b * width, origin + (b + 1) * width]`, where
+/// `origin` is the start of the first window, and step `i` covers buckets `[i * per_step, i * per_step +
+/// per_window)`. `None` when that would be more than [`MAX_BUCKETS`].
+pub(super) fn bucket_layout(grid: &Grid, range_ms: i64) -> Option<BucketLayout> {
+    if range_ms <= 0 {
+        return None;
+    }
+    let step = if grid.steps > 1 && grid.step_ms > 0 {
+        grid.step_ms
+    } else {
+        range_ms
+    };
+    let width = gcd(step, range_ms);
+    let (per_step, per_window) = (step / width, range_ms / width);
+    let total = (grid.steps as i64 - 1) * per_step + per_window;
+    (total <= MAX_BUCKETS).then_some(BucketLayout {
+        width,
+        per_step,
+        per_window,
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BucketLayout {
+    pub(super) width: i64,
+    pub(super) per_step: i64,
+    pub(super) per_window: i64,
 }
 
 /// One stored series: float samples, or native histogram samples (never both).
 pub(super) struct Raw {
     pub(super) labels: Labels,
     pub(super) samples: Vec<(i64, f64)>,
+    /// Bucket aggregates instead of samples, for a [`Mode::Partial`] request that could be bucketed.
+    pub(super) partials: Vec<Partial>,
     pub(super) hists: Vec<(i64, Arc<Hist>)>,
 }
 
@@ -36,8 +113,22 @@ pub(super) fn offset_ms(vs: &VectorSelector) -> i64 {
     }
 }
 
-pub(super) fn selector_key(vs: &VectorSelector, window_ms: i64, reduce: bool) -> String {
-    format!("{vs}#{window_ms}{}", if reduce { "r" } else { "" })
+pub(super) fn selector_key(vs: &VectorSelector, window_ms: i64, mode: Mode) -> String {
+    format!("{vs}#{window_ms}{}", mode.suffix())
+}
+
+/// The range functions that can be answered from [`Partial`]s.
+pub(super) fn aggregates_buckets(name: &str) -> bool {
+    matches!(
+        name,
+        "count_over_time"
+            | "sum_over_time"
+            | "avg_over_time"
+            | "min_over_time"
+            | "max_over_time"
+            | "present_over_time"
+            | "last_over_time"
+    )
 }
 
 /// Subquery step used when `[range:]` leaves it out (Prometheus' default evaluation interval).
@@ -62,15 +153,33 @@ pub(super) fn collect(expr: &Expr, out: &mut Vec<Req>) -> ApiResult<()> {
 
 fn collect_with(expr: &Expr, out: &mut Vec<Req>, extra: i64) -> ApiResult<()> {
     match expr {
-        Expr::VectorSelector(vs) => push_req(vs, LOOKBACK_MS + extra, extra == 0, out),
-        Expr::MatrixSelector(ms) => {
-            push_req(&ms.vs, ms.range.as_millis() as i64 + extra, false, out)
+        Expr::VectorSelector(vs) => {
+            let mode = if extra == 0 {
+                Mode::Newest
+            } else {
+                Mode::Plain
+            };
+            push_req(vs, LOOKBACK_MS + extra, mode, out)
         }
-        Expr::Call(call) => call
-            .args
-            .args
-            .iter()
-            .try_for_each(|a| collect_with(a, out, extra)),
+        Expr::MatrixSelector(ms) => push_req(
+            &ms.vs,
+            ms.range.as_millis() as i64 + extra,
+            Mode::Plain,
+            out,
+        ),
+        Expr::Call(call) => {
+            if let (true, true, Some(Expr::MatrixSelector(ms))) = (
+                extra == 0,
+                aggregates_buckets(call.func.name),
+                call.args.args.first().map(|a| &**a),
+            ) {
+                return push_req(&ms.vs, ms.range.as_millis() as i64, Mode::Partial, out);
+            }
+            call.args
+                .args
+                .iter()
+                .try_for_each(|a| collect_with(a, out, extra))
+        }
         Expr::Aggregate(agg) => {
             collect_with(&agg.expr, out, extra)?;
             agg.param
@@ -94,25 +203,20 @@ fn collect_with(expr: &Expr, out: &mut Vec<Req>, extra: i64) -> ApiResult<()> {
     }
 }
 
-fn push_req(
-    vs: &VectorSelector,
-    window_ms: i64,
-    reduce: bool,
-    out: &mut Vec<Req>,
-) -> ApiResult<()> {
+fn push_req(vs: &VectorSelector, window_ms: i64, mode: Mode, out: &mut Vec<Req>) -> ApiResult<()> {
     if vs.at.is_some() {
         return Err(unsupported("the @ modifier is not supported"));
     }
     if !vs.matchers.or_matchers.is_empty() {
         return Err(unsupported("`or` between label matchers is not supported"));
     }
-    let key = selector_key(vs, window_ms, reduce);
+    let key = selector_key(vs, window_ms, mode);
     if !out.iter().any(|r| r.key == key) {
         out.push(Req {
             key,
             vs: vs.clone(),
             window_ms,
-            reduce,
+            mode,
         });
     }
     Ok(())
@@ -210,6 +314,8 @@ pub(super) fn fetch(
         /// Reads the native histograms; `None` when the selector cannot match one or none are stored.
         native_sql: Option<String>,
         compiled: Compiled,
+        /// The rows are bucket aggregates (see [`Mode::Partial`]), not samples.
+        partial: bool,
     }
     let has_native = engine.has_exp_histograms(storage);
     let mut plans = Vec::new();
@@ -295,7 +401,28 @@ pub(super) fn fetch(
             ));
         }
         let union = parts.join(" UNION ALL ");
-        let sql = if req.reduce {
+        let mut partial = false;
+        let sql = if req.mode == Mode::Partial {
+            match bucket_layout(grid, req.window_ms) {
+                Some(layout) => {
+                    partial = true;
+                    // Bucket `b` holds the samples in `(origin + b * width, origin + (b + 1) * width]`;
+                    // `origin` is the start of the first window.
+                    let origin = grid.start_ms - off - req.window_ms;
+                    let bucket = format!("((t - {origin} - 1) // {})", layout.width);
+                    format!(
+                        "SELECT *, {bucket} AS b, count(*) OVER w AS cnt, sum(v) OVER w AS sm, \
+                         coalesce(min(v) FILTER (WHERE NOT isnan(v)) OVER w, 'inf'::DOUBLE) AS mn, \
+                         coalesce(max(v) FILTER (WHERE NOT isnan(v)) OVER w, '-inf'::DOUBLE) AS mx \
+                         FROM (SELECT * FROM ({union}) WHERE v IS NOT NULL AND t > {origin}) \
+                         WINDOW w AS (PARTITION BY name, sid, comp, le, {bucket}) \
+                         QUALIFY row_number() OVER (PARTITION BY name, sid, comp, le, {bucket} ORDER BY t DESC) = 1 LIMIT {}",
+                        MAX_SAMPLES + 1
+                    )
+                }
+                None => format!("{union} LIMIT {}", MAX_SAMPLES + 1),
+            }
+        } else if req.mode == Mode::Newest {
             // Step `i` looks at the newest sample at or before `grid.ts(i) - off`, so a sample can
             // only matter if it is the newest of its series in the span of steps it falls in: bucket
             // `b` holds the samples in `(ts(b - 1), ts(b)]`, and the first bucket everything before.
@@ -327,6 +454,7 @@ pub(super) fn fetch(
             sql,
             native_sql,
             compiled,
+            partial,
         });
     }
     let suffixes = engine.prom_name_suffixes();
@@ -390,11 +518,24 @@ pub(super) fn fetch(
                         e.insert(Raw {
                             labels,
                             samples: Vec::new(),
+                            partials: Vec::new(),
                             hists: Vec::new(),
                         })
                     }
                 };
-                raw.samples.push((t, v));
+                if plan.partial {
+                    // The row is the newest sample of its bucket, with the bucket's aggregates after it.
+                    raw.partials.push(Partial {
+                        bucket: row.get(14)?,
+                        count: row.get::<_, i64>(15)? as u64,
+                        sum: row.get(16)?,
+                        min: row.get(17)?,
+                        max: row.get(18)?,
+                        last: v,
+                    });
+                } else {
+                    raw.samples.push((t, v));
+                }
             }
             if let Some(native_sql) = &plan.native_sql {
                 let mut stmt = conn.prepare(&native_sql.replace("{prefix}", prefix))?;
@@ -427,7 +568,7 @@ pub(super) fn fetch(
                         let col = |i: usize| row.get::<_, Option<String>>(11 + i).ok().flatten();
                         let mut labels = labels_from_row(col(0).as_deref(), col(1).as_deref(), col(2).as_deref(), col(3).as_deref(), col(4).as_deref(), col(5).as_deref());
                         labels.insert(METRIC_NAME.to_string(), name);
-                        Raw { labels, samples: Vec::new(), hists: Vec::new() }
+                        Raw { labels, samples: Vec::new(), partials: Vec::new(), hists: Vec::new() }
                     });
                     raw.hists.push((t, Arc::new(hist)));
                 }
@@ -443,6 +584,7 @@ pub(super) fn fetch(
                 .collect();
             for raw in &mut series {
                 raw.samples.sort_by_key(|s| s.0);
+                raw.partials.sort_by_key(|p| p.bucket);
                 raw.hists.sort_by_key(|s| s.0);
             }
             series.sort_by(|a, b| a.labels.cmp(&b.labels));

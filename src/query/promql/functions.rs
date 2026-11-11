@@ -59,21 +59,27 @@ impl Ev<'_> {
             "resets" => self.windowed(arg(0)?, false, &|s, _, _| {
                 Some(s.windows(2).filter(|w| w[1].1 < w[0].1).count() as f64)
             }),
-            "avg_over_time" => self.windowed(arg(0)?, false, &|s, _, _| {
+            "avg_over_time" => self.windowed_agg(arg(0)?, false, Agg::Avg, &|s, _, _| {
                 Some(s.iter().map(|x| x.1).sum::<f64>() / s.len() as f64)
             }),
-            "sum_over_time" => self.windowed(arg(0)?, false, &|s, _, _| {
+            "sum_over_time" => self.windowed_agg(arg(0)?, false, Agg::Sum, &|s, _, _| {
                 Some(s.iter().map(|x| x.1).sum::<f64>())
             }),
-            "count_over_time" => self.windowed(arg(0)?, false, &|s, _, _| Some(s.len() as f64)),
-            "present_over_time" => self.windowed(arg(0)?, false, &|_, _, _| Some(1.0)),
-            "min_over_time" => self.windowed(arg(0)?, false, &|s, _, _| {
+            "count_over_time" => {
+                self.windowed_agg(arg(0)?, false, Agg::Count, &|s, _, _| Some(s.len() as f64))
+            }
+            "present_over_time" => {
+                self.windowed_agg(arg(0)?, false, Agg::Present, &|_, _, _| Some(1.0))
+            }
+            "min_over_time" => self.windowed_agg(arg(0)?, false, Agg::Min, &|s, _, _| {
                 Some(s.iter().map(|x| x.1).fold(f64::INFINITY, f64::min))
             }),
-            "max_over_time" => self.windowed(arg(0)?, false, &|s, _, _| {
+            "max_over_time" => self.windowed_agg(arg(0)?, false, Agg::Max, &|s, _, _| {
                 Some(s.iter().map(|x| x.1).fold(f64::NEG_INFINITY, f64::max))
             }),
-            "last_over_time" => self.windowed(arg(0)?, true, &|s, _, _| s.last().map(|x| x.1)),
+            "last_over_time" => {
+                self.windowed_agg(arg(0)?, true, Agg::Last, &|s, _, _| s.last().map(|x| x.1))
+            }
             "stddev_over_time" | "stdvar_over_time" => {
                 let sqrt = name == "stddev_over_time";
                 self.windowed(arg(0)?, false, &|s, _, _| {

@@ -56,23 +56,48 @@ impl Ev<'_> {
     }
 
     pub(super) fn raw(&self, vs: &VectorSelector, window_ms: i64) -> ApiResult<&[Raw]> {
-        self.lookup(selector_key(vs, window_ms + self.extra_ms, false))
+        self.lookup(selector_key(vs, window_ms + self.extra_ms, Mode::Plain))
+    }
+
+    /// The buckets of a matrix selector read by one of the [`super::fetch::aggregates_buckets`]
+    /// functions at the top level of the query (inside a subquery it is plain samples).
+    fn raw_partial(&self, vs: &VectorSelector, window_ms: i64) -> ApiResult<&[Raw]> {
+        let mode = if self.extra_ms == 0 {
+            Mode::Partial
+        } else {
+            Mode::Plain
+        };
+        self.lookup(selector_key(vs, window_ms + self.extra_ms, mode))
+    }
+
+    /// A matrix selector's series whichever way it was fetched: as buckets when a function that
+    /// aggregates buckets reads it at the top level, else as samples. Native histograms are fetched in
+    /// both cases.
+    pub(super) fn raw_matrix(&self, vs: &VectorSelector, window_ms: i64) -> ApiResult<&[Raw]> {
+        if self.extra_ms == 0 {
+            let key = selector_key(vs, window_ms, Mode::Partial);
+            if let Some(found) = self.data.get(&key) {
+                return Ok(found);
+            }
+        }
+        self.raw(vs, window_ms)
     }
 
     /// The samples of an instant selector, which at the top level are the newest per series and step.
     pub(super) fn raw_instant(&self, vs: &VectorSelector) -> ApiResult<&[Raw]> {
-        self.lookup(selector_key(
-            vs,
-            LOOKBACK_MS + self.extra_ms,
-            self.extra_ms == 0,
-        ))
+        let mode = if self.extra_ms == 0 {
+            Mode::Newest
+        } else {
+            Mode::Plain
+        };
+        self.lookup(selector_key(vs, LOOKBACK_MS + self.extra_ms, mode))
     }
 
     fn lookup(&self, key: String) -> ApiResult<&[Raw]> {
         self.data
             .get(&key)
             .map(Vec::as_slice)
-            .ok_or_else(|| exec_err("selector was not fetched"))
+            .ok_or_else(|| exec_err(format!("selector {key} was not fetched")))
     }
 
     /// The newest sample at or before each step within the lookback; with `timestamps`, the
@@ -116,6 +141,56 @@ impl Ev<'_> {
         f: &dyn Fn(Samples, i64, i64) -> Option<f64>,
     ) -> ApiResult<Value> {
         self.windowed_at(arg, keep_name, &|s, start, end, _| f(s, start, end))
+    }
+
+    /// [`Self::windowed`] for the functions that bucket aggregates answer: `agg` combines the buckets
+    /// of each window, and `f` is the same function over the samples, for a subquery argument and for
+    /// a series that was read as samples.
+    pub(super) fn windowed_agg(
+        &self,
+        arg: &Expr,
+        keep_name: bool,
+        agg: Agg,
+        f: &dyn Fn(Samples, i64, i64) -> Option<f64>,
+    ) -> ApiResult<Value> {
+        let Expr::MatrixSelector(ms) = arg else {
+            return self.windowed(arg, keep_name, f);
+        };
+        let range = ms.range.as_millis() as i64;
+        let off = offset_ms(&ms.vs);
+        let layout = bucket_layout(self.grid, range);
+        let mut out = Vec::new();
+        for raw in self.raw_partial(&ms.vs, range)? {
+            let mut vals = vec![None; self.n()];
+            for (i, slot) in vals.iter_mut().enumerate() {
+                if let (false, Some(layout)) = (raw.partials.is_empty(), layout) {
+                    let lo_bucket = i as i64 * layout.per_step;
+                    let lo = raw.partials.partition_point(|p| p.bucket < lo_bucket);
+                    let hi = raw
+                        .partials
+                        .partition_point(|p| p.bucket < lo_bucket + layout.per_window);
+                    if lo < hi {
+                        *slot = Some(agg.combine(&raw.partials[lo..hi]));
+                    }
+                } else {
+                    let end = self.grid.ts(i) - off;
+                    let start = end - range;
+                    let lo = raw.samples.partition_point(|s| s.0 <= start);
+                    let hi = raw.samples.partition_point(|s| s.0 <= end);
+                    if lo < hi {
+                        *slot = f(&raw.samples[lo..hi], start, end);
+                    }
+                }
+            }
+            if vals.iter().any(Option::is_some) {
+                let mut labels = raw.labels.clone();
+                if !keep_name {
+                    labels.remove(METRIC_NAME);
+                }
+                out.push(Series { labels, vals });
+            }
+        }
+        Ok(Value::Vector(out))
     }
 
     /// Like [`Self::windowed`], and also passes the step index to `f`.
@@ -189,5 +264,38 @@ impl Ev<'_> {
                 })
                 .collect(),
         ))
+    }
+}
+
+/// A range function that can be computed from the aggregates of time buckets.
+#[derive(Clone, Copy)]
+pub(super) enum Agg {
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Present,
+    Last,
+}
+
+impl Agg {
+    /// The function over the samples of several consecutive buckets (at least one), given the
+    /// aggregates of each. Sums add in time order, as the function over the samples does.
+    pub(super) fn combine(self, buckets: &[Partial]) -> f64 {
+        let count = || buckets.iter().map(|b| b.count).sum::<u64>() as f64;
+        let sum = || buckets.iter().map(|b| b.sum).sum::<f64>();
+        match self {
+            Agg::Count => count(),
+            Agg::Sum => sum(),
+            Agg::Avg => sum() / count(),
+            Agg::Min => buckets.iter().map(|b| b.min).fold(f64::INFINITY, f64::min),
+            Agg::Max => buckets
+                .iter()
+                .map(|b| b.max)
+                .fold(f64::NEG_INFINITY, f64::max),
+            Agg::Present => 1.0,
+            Agg::Last => buckets.last().map_or(f64::NAN, |b| b.last),
+        }
     }
 }

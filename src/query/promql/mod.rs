@@ -28,9 +28,9 @@ mod regression;
 mod subquery;
 
 use crate::query::vector::{self, extrapolated, quantile, variance};
-use eval::{Ev, Samples};
+use eval::{Agg, Ev, Samples};
 use fetch::anchored;
-use fetch::{collect, fetch, offset_ms, selector_key, Raw};
+use fetch::{bucket_layout, collect, fetch, offset_ms, selector_key, Mode, Partial, Raw};
 
 pub const LOOKBACK_MS: i64 = 300_000;
 const MAX_SAMPLES: usize = 1_000_000;

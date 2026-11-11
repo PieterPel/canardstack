@@ -2243,3 +2243,188 @@ fn promql_instant_selectors_match_last_over_time_over_every_sample() {
         );
     }
 }
+
+/// The samples `app_with_irregular_gauges` stores for series `s`, as `(unix ms, value)`.
+fn irregular_gauge_samples(s: i64) -> Vec<(i64, f64)> {
+    let base = 1_767_225_600_000;
+    (0..1500)
+        .filter(|i| !(300..=800).contains(i) && !(s == 2 && *i > 1000))
+        .map(|i| (base + i * 700 + s, ((i * (s + 3)) % 13) as f64))
+        .collect()
+}
+
+/// What `function(orc[range] offset off)` gives for one series at `time_ms`, from the samples alone.
+fn over_time_model(
+    function: &str,
+    samples: &[(i64, f64)],
+    time_ms: i64,
+    range_ms: i64,
+    offset_ms: i64,
+) -> Option<f64> {
+    let end = time_ms - offset_ms;
+    let window: Vec<f64> = samples
+        .iter()
+        .filter(|(t, _)| *t > end - range_ms && *t <= end)
+        .map(|(_, v)| *v)
+        .collect();
+    if window.is_empty() {
+        return None;
+    }
+    let sum: f64 = window.iter().sum();
+    Some(match function {
+        "count_over_time" => window.len() as f64,
+        "sum_over_time" => sum,
+        "avg_over_time" => sum / window.len() as f64,
+        "min_over_time" => window.iter().cloned().fold(f64::INFINITY, f64::min),
+        "max_over_time" => window.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
+        "present_over_time" => 1.0,
+        "last_over_time" => *window.last().unwrap(),
+        other => panic!("no model for {other}"),
+    })
+}
+
+fn assert_close(actual: f64, expected: f64, context: &str) {
+    assert!(
+        (actual - expected).abs() <= 1e-9 * actual.abs().max(expected.abs()).max(1.0),
+        "{context}: {actual} against {expected}"
+    );
+}
+
+/// `count_over_time`, `sum_over_time` and the rest over a matrix selector are answered from per-bucket
+/// aggregates. Against a model computed from the samples themselves they must agree for every function,
+/// for steps narrower than, equal to and wider than the range, with and without an offset, across a gap
+/// in the data and for a series that ends early, in range queries and at single instants.
+#[test]
+fn promql_over_time_functions_match_a_model_of_the_samples() {
+    let (_dir, state) = app_with_irregular_gauges();
+    let (start_s, end_s) = (1_767_225_590_i64, 1_767_226_700_i64);
+    let series: Vec<(String, Vec<(i64, f64)>)> = (0..3)
+        .map(|s| (format!("svc{s}"), irregular_gauge_samples(s)))
+        .collect();
+    let functions = [
+        "count_over_time",
+        "sum_over_time",
+        "avg_over_time",
+        "min_over_time",
+        "max_over_time",
+        "present_over_time",
+        "last_over_time",
+    ];
+    // (range in seconds, step in seconds): the step is narrower than, equal to and wider than the
+    // range, and the greatest common divisor of the two runs from 1 second to the whole range.
+    let layouts = [
+        (300, 15),
+        (90, 7),
+        (60, 60),
+        (10, 3),
+        (299, 299),
+        (60, 120),
+        (45, 10),
+        (7, 30),
+    ];
+    for function in functions {
+        for (range, step) in layouts {
+            for offset in [0_i64, 30] {
+                let selector = if offset == 0 {
+                    format!("orc[{range}s]")
+                } else {
+                    format!("orc[{range}s] offset {offset}s")
+                };
+                let query = format!("{function}({selector})");
+                let (start, end, step_s) =
+                    (start_s.to_string(), end_s.to_string(), step.to_string());
+                let result = prom_get(
+                    &state,
+                    "/api/v1/query_range",
+                    &[
+                        ("query", &query),
+                        ("start", &start),
+                        ("end", &end),
+                        ("step", &step_s),
+                    ],
+                );
+                let got = result["data"]["result"].as_array().unwrap();
+                for (job, samples) in &series {
+                    let expected: Vec<(i64, f64)> = (0..)
+                        .map(|k| start_s + k * step)
+                        .take_while(|t| *t <= end_s)
+                        .filter_map(|t| {
+                            over_time_model(
+                                function,
+                                samples,
+                                t * 1000,
+                                range * 1000,
+                                offset * 1000,
+                            )
+                            .map(|v| (t, v))
+                        })
+                        .collect();
+                    let series = got.iter().find(|s| s["metric"]["job"] == job.as_str());
+                    let points: Vec<(i64, f64)> = series
+                        .map(|s| {
+                            s["values"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|p| {
+                                    (
+                                        p[0].as_f64().unwrap() as i64,
+                                        p[1].as_str().unwrap().parse().unwrap(),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let context = format!("{query} step {step} for {job}");
+                    assert_eq!(
+                        points.iter().map(|p| p.0).collect::<Vec<_>>(),
+                        expected.iter().map(|p| p.0).collect::<Vec<_>>(),
+                        "{context}: the steps with a value"
+                    );
+                    for (p, e) in points.iter().zip(&expected) {
+                        assert_close(p.1, e.1, &format!("{context} at {}", e.0));
+                    }
+                }
+            }
+        }
+    }
+    // Instant queries, which are a single step: before the data, in the gap, at a sample's own time.
+    for time in [
+        1_767_225_500_i64,
+        1_767_225_600,
+        1_767_225_750,
+        1_767_225_950,
+        1_767_226_200,
+        1_767_227_000,
+    ] {
+        for function in [
+            "count_over_time",
+            "sum_over_time",
+            "max_over_time",
+            "last_over_time",
+        ] {
+            let query = format!("{function}(orc[5m])");
+            let result = prom_get(
+                &state,
+                "/api/v1/query",
+                &[("query", &query), ("time", &time.to_string())],
+            );
+            let got = result["data"]["result"].as_array().unwrap();
+            for (job, samples) in &series {
+                let expected = over_time_model(function, samples, time * 1000, 300_000, 0);
+                let value = got
+                    .iter()
+                    .find(|s| s["metric"]["job"] == job.as_str())
+                    .map(|s| s["value"][1].as_str().unwrap().parse::<f64>().unwrap());
+                assert_eq!(
+                    value.is_some(),
+                    expected.is_some(),
+                    "{query} at {time} for {job}"
+                );
+                if let (Some(v), Some(e)) = (value, expected) {
+                    assert_close(v, e, &format!("{query} at {time} for {job}"));
+                }
+            }
+        }
+    }
+}
