@@ -77,6 +77,28 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     && cp /app/target/release/canardstack /out/canardstack \
     && if [ -f /opt/duckdb/libduckdb.so ]; then cp /opt/duckdb/libduckdb.so /out/lib/; fi
 
+# The DuckDB extensions a DuckLake on Postgres, S3 or Azure needs, installed at build time by the
+# CLI of the same DuckDB version: a cold start then loads them from disk instead of downloading.
+FROM debian:bookworm-slim AS extensions
+
+ARG TARGETARCH
+ARG DUCKDB_VERSION=1.5.6
+ARG DUCKDB_CLI_SHA256_AMD64=6e89deac1ebbc36eed0291caf8b567b030c7b86ac35998f71854e22b3c5d5e2f
+ARG DUCKDB_CLI_SHA256_ARM64=c544e92c9b7c31fc53c2139802cabd8e2d1b2b3e3f933117f31611239c1402db
+RUN case "$TARGETARCH" in \
+        amd64) sha="$DUCKDB_CLI_SHA256_AMD64" ;; \
+        arm64) sha="$DUCKDB_CLI_SHA256_ARM64" ;; \
+        *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL -o /tmp/duckdb-cli.zip \
+        "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/duckdb_cli-linux-${TARGETARCH}.zip" \
+    && echo "$sha  /tmp/duckdb-cli.zip" | sha256sum -c - \
+    && unzip -q /tmp/duckdb-cli.zip -d /usr/local/bin && rm /tmp/duckdb-cli.zip \
+    && duckdb -c "SET extension_directory = '/opt/duckdb-extensions'; \
+        INSTALL ducklake; INSTALL postgres; INSTALL httpfs; INSTALL aws; INSTALL azure;"
+
 FROM debian:bookworm-slim AS runtime
 
 ARG CANARDSTACK_UID=10001
@@ -99,8 +121,10 @@ RUN apt-get update \
 COPY --from=builder /out/canardstack /usr/local/bin/canardstack
 # Empty when DuckDB is compiled in (`DUCKDB_BUNDLED=1`); otherwise holds the libduckdb.so linked above.
 COPY --from=builder /out/lib/ /usr/local/lib/
+COPY --from=extensions /opt/duckdb-extensions /opt/duckdb-extensions
 
 ENV LD_LIBRARY_PATH=/usr/local/lib \
+    CANARDSTACK_DUCKDB_EXTENSION_DIR=/opt/duckdb-extensions \
     HOME=/var/lib/canardstack \
     CANARDSTACK_BIND=0.0.0.0:9090 \
     CANARDSTACK_DATA_DIR=/var/lib/canardstack
