@@ -64,6 +64,8 @@ pub struct OperatorConfig {
     pub ducklake_data_path: Option<String>,
     pub ducklake_quack_token: Option<String>,
     pub ducklake_quack_insecure_tls: bool,
+    /// Credentials for an `az://` data path: an Azure connection string, e.g. with a SAS token.
+    pub ducklake_azure_connection_string: Option<String>,
     pub max_body_bytes: usize,
     pub duckdb_write_memory_limit: String,
     pub query_interactive: QueryLimits,
@@ -201,6 +203,12 @@ impl OperatorConfig {
             ducklake_quack_insecure_tls: env_bool("CANARDSTACK_DUCKLAKE_QUACK_INSECURE_TLS")?
                 .or(file.bool(&["ducklake", "quack_insecure_tls"])?)
                 .unwrap_or(false),
+            ducklake_azure_connection_string: match env_optional_string(
+                "CANARDSTACK_DUCKLAKE_AZURE_CONNECTION_STRING",
+            )? {
+                Some(value) => value,
+                None => file.optional_string(&["ducklake", "azure_connection_string"])?,
+            },
             max_body_bytes: env_usize("CANARDSTACK_MAX_BODY_BYTES")?
                 .or(file.usize(&["server", "max_body_bytes"])?)
                 .unwrap_or(8 * 1024 * 1024),
@@ -265,6 +273,7 @@ impl OperatorConfig {
             ducklake_catalog_path: None,
             ducklake_data_path: None,
             ducklake_quack_token: None,
+            ducklake_azure_connection_string: None,
             ducklake_quack_insecure_tls: false,
             max_body_bytes: 8 * 1024 * 1024,
             duckdb_write_memory_limit: "512MiB".to_string(),
@@ -569,6 +578,7 @@ mod tests {
         "CANARDSTACK_DUCKLAKE_DATA_PATH",
         "CANARDSTACK_DUCKLAKE_QUACK_TOKEN",
         "CANARDSTACK_DUCKLAKE_QUACK_INSECURE_TLS",
+        "CANARDSTACK_DUCKLAKE_AZURE_CONNECTION_STRING",
         "CANARDSTACK_LOCAL_CATALOG_ENABLED",
         "CANARDSTACK_MAX_BODY_BYTES",
         "CANARDSTACK_DUCKDB_MEMORY_LIMIT",

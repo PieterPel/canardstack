@@ -30,7 +30,11 @@ pub(super) fn attach_ducklake_connection(conn: &Connection, config: &Config) -> 
         conn.execute_batch("INSTALL postgres; LOAD postgres;")?;
     }
     if let Some(kind) = plan.object_store {
-        configure_object_store_credentials(conn, kind)?;
+        configure_object_store_credentials(
+            conn,
+            kind,
+            config.operator.ducklake_azure_connection_string.as_deref(),
+        )?;
     }
     conn.execute_batch(&plan.sql)?;
     Ok(())
@@ -42,6 +46,7 @@ pub(super) fn attach_ducklake_connection(conn: &Connection, config: &Config) -> 
 pub(super) enum ObjectStore {
     S3,
     Gcs,
+    Azure,
 }
 
 pub(super) fn object_store_kind(data_path: &str) -> Option<ObjectStore> {
@@ -50,6 +55,11 @@ pub(super) fn object_store_kind(data_path: &str) -> Option<ObjectStore> {
         Some(ObjectStore::S3)
     } else if lower.starts_with("gcs://") || lower.starts_with("gs://") {
         Some(ObjectStore::Gcs)
+    } else if ["az://", "azure://", "abfss://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+    {
+        Some(ObjectStore::Azure)
     } else {
         None
     }
@@ -72,21 +82,42 @@ pub(super) fn object_store_secret_sql(kind: ObjectStore, region: Option<&str>) -
             )
         }
         ObjectStore::Gcs => "CREATE OR REPLACE SECRET canardstack_object_store (TYPE gcs, PROVIDER credential_chain);".to_string(),
+        ObjectStore::Azure => "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, PROVIDER credential_chain);".to_string(),
     }
 }
 
-fn configure_object_store_credentials(conn: &Connection, kind: ObjectStore) -> Result<()> {
-    // httpfs provides the s3:// / gcs:// filesystems; the aws extension provides
-    // the S3 credential_chain provider. Both are baked into the runtime image by
-    // install_ducklake_extension, so LOAD succeeds offline; INSTALL is a fallback.
-    if conn.execute_batch("LOAD httpfs;").is_err() {
-        conn.execute_batch("INSTALL httpfs; LOAD httpfs;")?;
+pub(super) fn azure_connection_string_secret_sql(connection_string: &str) -> String {
+    format!(
+        "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, CONNECTION_STRING '{}');",
+        sql_string(connection_string)
+    )
+}
+
+fn configure_object_store_credentials(
+    conn: &Connection,
+    kind: ObjectStore,
+    azure_connection_string: Option<&str>,
+) -> Result<()> {
+    // httpfs provides the s3:// / gcs:// filesystems, aws the S3 credential_chain
+    // provider and azure the az:// filesystem. They are baked into the runtime image
+    // by install_ducklake_extension, so LOAD succeeds offline; INSTALL is a fallback.
+    let extensions: &[&str] = match kind {
+        ObjectStore::S3 => &["httpfs", "aws"],
+        ObjectStore::Gcs => &["httpfs"],
+        ObjectStore::Azure => &["azure"],
+    };
+    for extension in extensions {
+        if conn.execute_batch(&format!("LOAD {extension};")).is_err() {
+            conn.execute_batch(&format!("INSTALL {extension}; LOAD {extension};"))?;
+        }
     }
-    if matches!(kind, ObjectStore::S3) && conn.execute_batch("LOAD aws;").is_err() {
-        conn.execute_batch("INSTALL aws; LOAD aws;")?;
-    }
-    let region = object_store_region();
-    conn.execute_batch(&object_store_secret_sql(kind, region.as_deref()))?;
+    let secret = match (kind, azure_connection_string) {
+        (ObjectStore::Azure, Some(connection_string)) => {
+            azure_connection_string_secret_sql(connection_string)
+        }
+        _ => object_store_secret_sql(kind, object_store_region().as_deref()),
+    };
+    conn.execute_batch(&secret)?;
     Ok(())
 }
 
@@ -114,10 +145,11 @@ pub fn configure_object_store_for_data_path(
 ) -> Result<Option<&'static str>> {
     match object_store_kind(data_path) {
         Some(kind) => {
-            configure_object_store_credentials(conn, kind)?;
+            configure_object_store_credentials(conn, kind, None)?;
             Ok(Some(match kind {
                 ObjectStore::S3 => "s3",
                 ObjectStore::Gcs => "gcs",
+                ObjectStore::Azure => "azure",
             }))
         }
         None => Ok(None),

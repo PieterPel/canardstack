@@ -146,7 +146,8 @@ impl Storage {
 mod tests {
     use super::ducklake::configure_object_store_for_data_path;
     use super::ducklake::{
-        build_ducklake_attach_plan, object_store_kind, object_store_secret_sql, ObjectStore,
+        azure_connection_string_secret_sql, build_ducklake_attach_plan, object_store_kind,
+        object_store_secret_sql, ObjectStore,
     };
     use super::*;
     use tempfile::tempdir;
@@ -407,7 +408,31 @@ mod tests {
         assert_eq!(object_store_kind("s3a://bucket/x"), Some(ObjectStore::S3));
         assert_eq!(object_store_kind("gcs://bucket/p/"), Some(ObjectStore::Gcs));
         assert_eq!(object_store_kind("gs://bucket/p/"), Some(ObjectStore::Gcs));
+        assert_eq!(
+            object_store_kind("az://container/p/"),
+            Some(ObjectStore::Azure)
+        );
+        assert_eq!(
+            object_store_kind("azure://container/p/"),
+            Some(ObjectStore::Azure)
+        );
+        assert_eq!(
+            object_store_kind("abfss://container@account.dfs.core.windows.net/p/"),
+            Some(ObjectStore::Azure)
+        );
         assert_eq!(object_store_kind("/var/lib/canardstack/storage"), None);
+    }
+
+    #[test]
+    fn azure_secret_uses_connection_string_or_credential_chain() {
+        assert_eq!(
+            azure_connection_string_secret_sql("BlobEndpoint=https://a.blob.core.windows.net;SharedAccessSignature=sv=1&sig=x'y"),
+            "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, CONNECTION_STRING 'BlobEndpoint=https://a.blob.core.windows.net;SharedAccessSignature=sv=1&sig=x''y');"
+        );
+        assert_eq!(
+            object_store_secret_sql(ObjectStore::Azure, None),
+            "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, PROVIDER credential_chain);"
+        );
     }
 
     #[test]
