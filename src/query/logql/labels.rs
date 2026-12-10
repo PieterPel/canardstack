@@ -23,9 +23,27 @@ pub fn labels_from_row(cols: [Option<&str>; 8]) -> Labels {
     put("service_namespace", service_namespace);
     put("service_instance_id", service_instance_id);
     put("severity_text", severity);
+    put("detected_level", severity.and_then(detected_level));
     put("trace_id", trace_id);
     put("span_id", span_id);
     labels
+}
+
+/// Loki's `detected_level` for a severity text: the level Grafana colours lines by and the
+/// dashboards filter on.
+fn detected_level(severity: &str) -> Option<&'static str> {
+    let level = match severity.trim().to_ascii_lowercase().as_str() {
+        "" => return None,
+        "trace" => "trace",
+        "debug" => "debug",
+        "info" | "information" | "notice" => "info",
+        "warn" | "warning" => "warn",
+        "err" | "error" => "error",
+        "crit" | "critical" => "critical",
+        "fatal" | "emerg" | "emergency" | "alert" | "panic" => "fatal",
+        _ => "unknown",
+    };
+    Some(level)
 }
 
 #[cfg(test)]
@@ -49,6 +67,16 @@ mod tests {
         assert_eq!(labels["k8s_pod_name"], "p");
         assert_eq!(labels["user"], "u");
         assert_eq!(labels["severity_text"], "INFO");
+        assert_eq!(labels["detected_level"], "info");
         assert!(!labels.contains_key("trace_id"));
+    }
+
+    #[test]
+    fn detected_level_follows_loki() {
+        assert_eq!(detected_level("WARNING"), Some("warn"));
+        assert_eq!(detected_level("Error"), Some("error"));
+        assert_eq!(detected_level("CRITICAL"), Some("critical"));
+        assert_eq!(detected_level("something"), Some("unknown"));
+        assert_eq!(detected_level(""), None);
     }
 }
