@@ -123,8 +123,11 @@ COPY --from=builder /out/canardstack /usr/local/bin/canardstack
 COPY --from=builder /out/lib/ /usr/local/lib/
 COPY --from=extensions /opt/duckdb-extensions /opt/duckdb-extensions
 
+# DuckDB's azure extension looks for the CA bundle where Debian keeps none:
+# every az:// read fails with "Problem with the SSL CA cert".
 ENV LD_LIBRARY_PATH=/usr/local/lib \
     CANARDSTACK_DUCKDB_EXTENSION_DIR=/opt/duckdb-extensions \
+    CURL_CA_INFO=/etc/ssl/certs/ca-certificates.crt \
     HOME=/var/lib/canardstack \
     CANARDSTACK_BIND=0.0.0.0:9090 \
     CANARDSTACK_DATA_DIR=/var/lib/canardstack
