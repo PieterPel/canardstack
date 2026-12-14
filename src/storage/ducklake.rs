@@ -111,6 +111,11 @@ fn configure_object_store_credentials(
             conn.execute_batch(&format!("INSTALL {extension}; LOAD {extension};"))?;
         }
     }
+    // The azure extension's default transport looks for the CA bundle at a path Debian
+    // lacks ("Problem with the SSL CA cert"); DuckDB's own curl finds it.
+    if kind == ObjectStore::Azure {
+        conn.execute_batch("SET azure_transport_option_type = 'curl';")?;
+    }
     let secret = match (kind, azure_connection_string) {
         (ObjectStore::Azure, Some(connection_string)) => {
             azure_connection_string_secret_sql(connection_string)
