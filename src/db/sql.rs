@@ -1,6 +1,4 @@
 use chrono::{DateTime, Utc};
-use duckdb::Row;
-use serde_json::{json, Value};
 
 pub fn escape_value(value: &str) -> String {
     value.replace('\'', "''")
@@ -90,19 +88,4 @@ pub fn trace_id_hex_expr() -> String {
 
 pub fn span_id_hex_expr() -> String {
     "lower(span_id)".to_string()
-}
-
-pub fn span_row(row: &Row<'_>) -> duckdb::Result<Value> {
-    Ok(json!({
-        "timestamp": row.get::<_, String>(0)?,
-        "trace_id": row.get::<_, Option<String>>(1)?,
-        "span_id": row.get::<_, Option<String>>(2)?,
-        "parent_span_id": row.get::<_, Option<String>>(3)?,
-        "service_name": row.get::<_, Option<String>>(4)?,
-        "span_name": row.get::<_, Option<String>>(5)?,
-        "duration": row.get::<_, Option<i64>>(6)?,
-        "status_code": row.get::<_, Option<i32>>(7)?,
-        "http_method": row.get::<_, Option<String>>(8)?,
-        "http_status_code": row.get::<_, Option<i32>>(9)?,
-    }))
 }

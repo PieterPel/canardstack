@@ -2428,3 +2428,103 @@ fn promql_over_time_functions_match_a_model_of_the_samples() {
         }
     }
 }
+
+/// One trace across two services: the frontend's request and the backend's query under it.
+fn app_with_recent_trace() -> (tempfile::TempDir, AppState) {
+    let dir = tempdir().unwrap();
+    let mut config = Config::test(dir.path().join("canardstack.duckdb"));
+    config.operator.local_storage_dir = dir.path().join("storage");
+    let state = AppState::new_with_storage_hook_for_tests(config, |storage| {
+        storage
+            .with_conn(|conn, prefix| {
+                conn.execute_batch(&format!(
+                    "INSERT INTO {prefix}otlp_traces (start_time_unix_nano, duration_time_unix_nano, \
+                     trace_id, span_id, parent_span_id, name, kind, status_code, service_name, \
+                     scope_name, resource_attributes, span_attributes) VALUES \
+                     (now()::TIMESTAMP_NS - INTERVAL 2 MINUTE, 2000000000, 'c0ffee00c0ffee00c0ffee00c0ffee00', 'f1f1f1f1f1f1f1f1', '', 'GET /replay', 2, 0, 'frontend', 'next', \
+                      '{{\"service.name\":\"frontend\",\"service.namespace\":\"app\"}}', '{{\"http.route\":\"/replay\"}}'), \
+                     (now()::TIMESTAMP_NS - INTERVAL 2 MINUTE + INTERVAL 1 SECOND, 30000000, 'c0ffee00c0ffee00c0ffee00c0ffee00', 'b1b1b1b1b1b1b1b1', 'f1f1f1f1f1f1f1f1', 'SELECT', 3, 0, 'backend', 'asyncpg', \
+                      '{{\"service.name\":\"backend\",\"service.namespace\":\"app\"}}', \
+                      '{{\"db.statement\":\"SELECT * FROM replay_sessions WHERE status = $1\",\"db.system\":\"postgresql\",\"net.peer.port\":5432}}');"
+                ))?;
+                Ok(())
+            })
+            .unwrap();
+    })
+    .unwrap();
+    (dir, state)
+}
+
+fn trace_json(state: &AppState) -> Value {
+    let mut headers = api_headers();
+    headers.insert("accept".to_string(), "application/json".to_string());
+    let response = http::route(
+        "GET",
+        "/api/traces/c0ffee00c0ffee00c0ffee00c0ffee00",
+        &HashMap::new(),
+        &headers,
+        &[],
+        state,
+    );
+    assert_eq!(response.status(), 200, "{}", response.json_body());
+    response.json_body()
+}
+
+#[test]
+fn a_trace_keeps_every_span_attribute() {
+    let (_dir, state) = app_with_recent_trace();
+    let body = trace_json(&state);
+    let query = body["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|b| {
+            b["instrumentationLibrarySpans"][0]["spans"]
+                .as_array()
+                .unwrap()
+        })
+        .find(|span| span["name"] == "SELECT")
+        .unwrap();
+    let attribute = |key: &str| {
+        query["attributes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["key"] == key)
+            .map(|a| a["value"].clone())
+    };
+    assert_eq!(
+        attribute("db.statement").unwrap()["stringValue"],
+        "SELECT * FROM replay_sessions WHERE status = $1"
+    );
+    assert_eq!(attribute("net.peer.port").unwrap()["intValue"], "5432");
+}
+
+#[test]
+fn a_traces_spans_sit_under_their_own_service() {
+    let (_dir, state) = app_with_recent_trace();
+    let body = trace_json(&state);
+    let services: Vec<String> = body["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|batch| {
+            batch["resource"]["attributes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["key"] == "service.name")
+                .unwrap()["value"]["stringValue"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(services, ["frontend", "backend"]);
+
+    // What Grafana asks for: the protobuf response.
+    let bytes =
+        canardstack::compat::tempo_trace_proto(&state, "c0ffee00c0ffee00c0ffee00c0ffee00").unwrap();
+    let summary = otlp2records::proto_output::inspect_tempo_trace_by_id_response(&bytes).unwrap();
+    assert_eq!((summary.resource_span_count, summary.span_count), (2, 2));
+}

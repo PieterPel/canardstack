@@ -1,5 +1,5 @@
 use super::params::{optional_range, parse_any_time_to_utc, parse_usize, result_rows};
-use crate::db::sql::{quote as sql_quote, span_row, time_predicate};
+use crate::db::sql::{quote as sql_quote, time_predicate};
 use crate::query::plan::TimeBounds;
 use crate::query::trace::plan_tempo_search;
 use crate::query::traceql;
@@ -24,53 +24,19 @@ fn span_label(canonical: &str) -> String {
         .unwrap_or_else(|| panic!("span label {canonical} is registered for spans"))
 }
 
-pub fn tempo_trace(state: &AppState, trace_id: &str) -> ApiResult<Value> {
+/// Every span of a trace as a row: the columns the Tempo responses need, and its span and
+/// resource attributes as JSON text.
+fn trace_rows(state: &AppState, trace_id: &str) -> ApiResult<Vec<Value>> {
     validate_trace_id(trace_id)?;
     let to = Utc::now() + chrono::Duration::minutes(10);
     let from = to - chrono::Duration::days(7);
     let mut spans = Vec::new();
     state.queries.run_interactive(&state.storage, |conn, prefix| {
-        // duckdb-otlp stores IDs as hex VARCHAR and durations as BIGINT
-        // nanoseconds (`duration_time_unix_nano`). The public span JSON keys
-        // stay stable (`timestamp`, `trace_id`, `span_name`, `duration`) so
-        // the Tempo adapter and `span_row` keep their positional contract.
+        // duckdb-otlp stores IDs as hex VARCHAR, durations as BIGINT nanoseconds, the span
+        // name as `name`, the status message as `status_status_message`, and attributes as
+        // JSON objects.
         let sql = format!(
-            "SELECT start_time_unix_nano::VARCHAR, lower(trace_id), lower(span_id), lower(parent_span_id), service_name, name, duration_time_unix_nano, status_code, {} AS http_method, {} AS http_status_code FROM {prefix}{} WHERE lower(trace_id) = lower({}) AND {} ORDER BY start_time_unix_nano ASC LIMIT 20000",
-            span_label("http_method"),
-            span_label("http_status_code"),
-            StorageSignal::Spans.as_str(),
-            sql_quote(trace_id),
-            time_predicate("start_time_unix_nano", from, to)
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], span_row)?;
-        for row in rows {
-            spans.push(row?);
-        }
-        Ok(())
-    })?;
-    Ok(json!({
-        "batches": [{
-            "resource": {},
-            "instrumentationLibrarySpans": [{
-                "spans": spans.into_iter().map(tempo_span).collect::<Vec<_>>()
-            }]
-        }]
-    }))
-}
-
-pub fn tempo_trace_proto(state: &AppState, trace_id: &str) -> ApiResult<Vec<u8>> {
-    validate_trace_id(trace_id)?;
-    let to = Utc::now() + chrono::Duration::minutes(10);
-    let from = to - chrono::Duration::days(7);
-    let mut spans = Vec::new();
-    state.queries.run_interactive(&state.storage, |conn, prefix| {
-        // Same mapping as the JSON sibling above: IDs come out as lowercase
-        // hex VARCHAR, durations are nanoseconds, and the span_name column is
-        // `name` while status_message is
-        // `status_status_message` in the OTAP schema.
-        let sql = format!(
-            "SELECT start_time_unix_nano::VARCHAR, lower(trace_id), lower(span_id), lower(parent_span_id), service_name, name, duration_time_unix_nano, status_code, {} AS http_method, {} AS http_status_code, trace_state, kind, status_status_message, scope_name, scope_version, {} AS deployment_environment, {} AS http_route, {} AS exception_type FROM {prefix}{} WHERE lower(trace_id) = lower({}) AND {} ORDER BY start_time_unix_nano ASC LIMIT 20000",
+            "SELECT start_time_unix_nano::VARCHAR, lower(trace_id), lower(span_id), lower(parent_span_id), service_name, name, duration_time_unix_nano, status_code, {} AS http_method, {} AS http_status_code, trace_state, kind, status_status_message, scope_name, scope_version, {} AS deployment_environment, {} AS http_route, {} AS exception_type, span_attributes::VARCHAR, resource_attributes::VARCHAR FROM {prefix}{} WHERE lower(trace_id) = lower({}) AND {} ORDER BY start_time_unix_nano ASC LIMIT 20000",
             span_label("http_method"),
             span_label("http_status_code"),
             span_label("deployment_environment"),
@@ -101,6 +67,8 @@ pub fn tempo_trace_proto(state: &AppState, trace_id: &str) -> ApiResult<Vec<u8>>
                 "deployment_environment": row.get::<_, Option<String>>(15)?,
                 "http_route": row.get::<_, Option<String>>(16)?,
                 "exception_type": row.get::<_, Option<String>>(17)?,
+                "span_attributes": row.get::<_, Option<String>>(18)?,
+                "resource_attributes": row.get::<_, Option<String>>(19)?,
             }))
         })?;
         for row in rows {
@@ -108,49 +76,139 @@ pub fn tempo_trace_proto(state: &AppState, trace_id: &str) -> ApiResult<Vec<u8>>
         }
         Ok(())
     })?;
+    Ok(spans)
+}
 
-    let service_name = spans
-        .iter()
-        .find_map(|span| span.get("service_name").and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_string();
-    let deployment_environment = spans
-        .iter()
-        .find_map(|span| span.get("deployment_environment").and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_string();
-    let scope_name = spans
-        .iter()
-        .find_map(|span| span.get("scope_name").and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_string();
-    let scope_version = spans
-        .iter()
-        .find_map(|span| span.get("scope_version").and_then(Value::as_str))
-        .unwrap_or_default()
-        .to_string();
+/// Spans that share a resource and an instrumentation scope, in the order they first appear.
+struct SpanGroup {
+    resource: Vec<Attribute>,
+    scope_name: String,
+    scope_version: String,
+    rows: Vec<Value>,
+}
 
-    let trace = TraceData {
-        resource_spans: vec![ResourceSpans {
+fn text<'a>(row: &'a Value, key: &str) -> &'a str {
+    row.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The resource a span belongs to: its stored attributes, with `service.name` and
+/// `deployment.environment` from their columns when the attributes lack them.
+fn resource_of(row: &Value) -> Vec<Attribute> {
+    let mut attributes = json_attributes(row.get("resource_attributes").and_then(Value::as_str));
+    for extra in [
+        string_attr("service.name", text(row, "service_name")),
+        string_attr(
+            "deployment.environment",
+            text(row, "deployment_environment"),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !attributes.iter().any(|a| a.key == extra.key) {
+            attributes.push(extra);
+        }
+    }
+    attributes
+}
+
+fn group_spans(rows: Vec<Value>) -> Vec<SpanGroup> {
+    let mut groups: Vec<SpanGroup> = Vec::new();
+    for row in rows {
+        let resource = resource_of(&row);
+        let (scope_name, scope_version) = (text(&row, "scope_name"), text(&row, "scope_version"));
+        match groups.iter_mut().find(|g| {
+            g.resource == resource && g.scope_name == scope_name && g.scope_version == scope_version
+        }) {
+            Some(group) => group.rows.push(row),
+            None => groups.push(SpanGroup {
+                scope_name: scope_name.to_owned(),
+                scope_version: scope_version.to_owned(),
+                resource,
+                rows: vec![row],
+            }),
+        }
+    }
+    groups
+}
+
+/// A stored attribute object (`{"db.statement": "SELECT ...", "http.response.status_code": 200}`)
+/// as OTLP attributes. Nested values keep their JSON text.
+pub(super) fn json_attributes(raw: Option<&str>) -> Vec<Attribute> {
+    let Some(Value::Object(map)) = raw.and_then(|raw| serde_json::from_str(raw).ok()) else {
+        return Vec::new();
+    };
+    map.into_iter()
+        .filter_map(|(key, value)| {
+            let value = match value {
+                Value::Null => return None,
+                Value::String(s) => AttributeValue::String(s),
+                Value::Bool(b) => AttributeValue::Bool(b),
+                Value::Number(n) => match n.as_i64() {
+                    Some(i) => AttributeValue::Int(i),
+                    None => AttributeValue::Double(n.as_f64().unwrap_or_default()),
+                },
+                other => AttributeValue::String(other.to_string()),
+            };
+            Some(Attribute { key, value })
+        })
+        .collect()
+}
+
+fn otlp_json_attributes(attributes: &[Attribute]) -> Value {
+    Value::Array(
+        attributes
+            .iter()
+            .map(|a| {
+                let value = match &a.value {
+                    AttributeValue::String(s) => json!({"stringValue": s}),
+                    AttributeValue::Int(i) => json!({"intValue": i.to_string()}),
+                    AttributeValue::Bool(b) => json!({"boolValue": b}),
+                    AttributeValue::Double(d) => json!({"doubleValue": d}),
+                    AttributeValue::Bytes(bytes) => json!({"stringValue": format!("{bytes:?}")}),
+                };
+                json!({"key": a.key, "value": value})
+            })
+            .collect(),
+    )
+}
+
+pub fn tempo_trace(state: &AppState, trace_id: &str) -> ApiResult<Value> {
+    let batches: Vec<Value> = group_spans(trace_rows(state, trace_id)?)
+        .into_iter()
+        .map(|group| {
+            json!({
+                "resource": {"attributes": otlp_json_attributes(&group.resource)},
+                "instrumentationLibrarySpans": [{
+                    "instrumentationLibrary": {"name": group.scope_name, "version": group.scope_version},
+                    "spans": group.rows.into_iter().map(tempo_span).collect::<Vec<_>>()
+                }]
+            })
+        })
+        .collect();
+    Ok(json!({ "batches": batches }))
+}
+
+pub fn tempo_trace_proto(state: &AppState, trace_id: &str) -> ApiResult<Vec<u8>> {
+    let resource_spans = group_spans(trace_rows(state, trace_id)?)
+        .into_iter()
+        .map(|group| ResourceSpans {
             resource: Resource {
-                attributes: compact_attrs([
-                    string_attr("service.name", &service_name),
-                    string_attr("deployment.environment", &deployment_environment),
-                ]),
+                attributes: group.resource,
             },
             scope_spans: vec![ScopeSpans {
                 scope: Scope {
-                    name: scope_name,
-                    version: scope_version,
+                    name: group.scope_name,
+                    version: group.scope_version,
                     attributes: vec![],
                 },
-                spans: spans.into_iter().map(tempo_proto_span).collect(),
+                spans: group.rows.into_iter().map(tempo_proto_span).collect(),
                 schema_url: String::new(),
             }],
             schema_url: String::new(),
-        }],
-    };
-    encode_tempo_trace_by_id_response(trace).map_err(|err| {
+        })
+        .collect();
+    encode_tempo_trace_by_id_response(TraceData { resource_spans }).map_err(|err| {
         ApiError::new(
             500,
             "internal_error",
@@ -398,6 +456,27 @@ pub fn tempo_tag_values(
         .tempo_tag_values(&state.queries, &state.storage, tag, from, to)?;
     Ok(json!({"tagValues": values}))
 }
+/// A span's stored attributes, with the ones canardstack derives from its columns when the
+/// stored ones lack them.
+fn span_attributes_of(row: &Value) -> Vec<Attribute> {
+    let mut attributes = json_attributes(row.get("span_attributes").and_then(Value::as_str));
+    let derived = [
+        string_attr("http.request.method", text(row, "http_method")),
+        int_attr(
+            "http.response.status_code",
+            row.get("http_status_code").and_then(Value::as_i64),
+        ),
+        string_attr("http.route", text(row, "http_route")),
+        string_attr("exception.type", text(row, "exception_type")),
+    ];
+    for extra in derived.into_iter().flatten() {
+        if !attributes.iter().any(|a| a.key == extra.key) {
+            attributes.push(extra);
+        }
+    }
+    attributes
+}
+
 pub(super) fn tempo_span(row: Value) -> Value {
     let span_id = row
         .get("span_id")
@@ -426,11 +505,7 @@ pub(super) fn tempo_span(row: Value) -> Value {
         "kind": "SPAN_KIND_UNSPECIFIED",
         "startTimeUnixNano": start_nanos.to_string(),
         "endTimeUnixNano": (start_nanos + duration_ns).to_string(),
-        "attributes": [
-            {"key": "service.name", "value": {"stringValue": row.get("service_name").and_then(Value::as_str).unwrap_or_default()}},
-            {"key": "http.request.method", "value": {"stringValue": row.get("http_method").and_then(Value::as_str).unwrap_or_default()}},
-            {"key": "http.response.status_code", "value": {"intValue": row.get("http_status_code").and_then(Value::as_i64).unwrap_or_default().to_string()}}
-        ],
+        "attributes": otlp_json_attributes(&span_attributes_of(&row)),
         "status": {"code": row.get("status_code").and_then(Value::as_i64).unwrap_or_default()}
     })
 }
@@ -499,36 +574,7 @@ pub(super) fn tempo_proto_span(row: Value) -> Span {
             .unwrap_or(0),
         start_time_unix_nano: start_nanos,
         end_time_unix_nano: start_nanos + duration_ns,
-        attributes: compact_attrs([
-            string_attr(
-                "service.name",
-                row.get("service_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-            string_attr(
-                "http.request.method",
-                row.get("http_method")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-            int_attr(
-                "http.response.status_code",
-                row.get("http_status_code").and_then(Value::as_i64),
-            ),
-            string_attr(
-                "http.route",
-                row.get("http_route")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-            string_attr(
-                "exception.type",
-                row.get("exception_type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
-            ),
-        ]),
+        attributes: span_attributes_of(&row),
         dropped_attributes_count: 0,
         dropped_events_count: 0,
         dropped_links_count: 0,
@@ -541,10 +587,6 @@ pub(super) fn tempo_proto_span(row: Value) -> Span {
             code: status_code,
         },
     }
-}
-
-pub(super) fn compact_attrs(values: impl IntoIterator<Item = Option<Attribute>>) -> Vec<Attribute> {
-    values.into_iter().flatten().collect()
 }
 
 pub(super) fn string_attr(key: &str, value: &str) -> Option<Attribute> {
