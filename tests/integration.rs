@@ -2528,3 +2528,37 @@ fn a_traces_spans_sit_under_their_own_service() {
     let summary = otlp2records::proto_output::inspect_tempo_trace_by_id_response(&bytes).unwrap();
     assert_eq!((summary.resource_span_count, summary.span_count), (2, 2));
 }
+
+#[test]
+fn traceql_select_returns_the_attributes_it_names() {
+    let (_dir, state) = app_with_traces();
+    let body = prom_get(
+        &state,
+        "/api/search",
+        &[
+            ("q", "{ name = \"leaf\" } | select(span.n, span.absent)"),
+            ("start", "1767225500"),
+            ("end", "1767225700"),
+        ],
+    );
+    let span = &body["traces"][0]["spanSets"][0]["spans"][0];
+    assert_eq!(span["name"], "leaf");
+    // Only what the span has: `absent` is left out rather than sent empty.
+    assert_eq!(
+        span["attributes"],
+        serde_json::json!([{"key": "n", "value": {"intValue": "3"}}])
+    );
+
+    let plain = prom_get(
+        &state,
+        "/api/search",
+        &[
+            ("q", "{ name = \"leaf\" }"),
+            ("start", "1767225500"),
+            ("end", "1767225700"),
+        ],
+    );
+    assert!(plain["traces"][0]["spanSets"][0]["spans"][0]
+        .get("attributes")
+        .is_none());
+}

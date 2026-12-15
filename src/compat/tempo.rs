@@ -308,6 +308,13 @@ fn traceql_search(
                             if !s.name.is_empty() {
                                 span["name"] = json!(s.name);
                             }
+                            if !s.attributes.is_empty() {
+                                span["attributes"] = s
+                                    .attributes
+                                    .iter()
+                                    .map(|(key, value)| json!({"key": key, "value": label_value(value)}))
+                                    .collect();
+                            }
                             span
                         })
                         .collect();

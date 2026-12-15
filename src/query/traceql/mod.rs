@@ -12,7 +12,7 @@ use crate::storage::Storage;
 use crate::validation::{ApiError, ApiResult};
 use chrono::{DateTime, Utc};
 use eval::Eval;
-use traceql_syntax::ast::{Query, QueryKind};
+use traceql_syntax::ast::{Attribute, Element, Field, Query, QueryKind};
 use value::Regexes;
 
 pub use metrics::{evaluate as evaluate_metrics, Range as MetricsRange, Series as MetricsSeries};
@@ -31,6 +31,24 @@ pub struct SpanHit {
     pub name: String,
     pub start_ns: i64,
     pub duration_ns: i64,
+    /// What the query's `select(...)` asks for, by attribute name; absent values are left out.
+    pub attributes: Vec<(String, Val)>,
+}
+
+/// The attributes a pipeline's `select(...)` stages ask for, in order.
+fn selected(query: &Query) -> Vec<Attribute> {
+    match &query.kind {
+        QueryKind::Pipeline(p) => p
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                Element::Select(attrs) => Some(attrs.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 pub struct SetHit {
@@ -97,6 +115,7 @@ fn hit(
     if groups.is_empty() {
         return Ok(None);
     }
+    let selected = selected(query);
     let sets = groups
         .into_iter()
         .map(|group| SetHit {
@@ -111,6 +130,16 @@ fn hit(
                         name: s.name.clone(),
                         start_ns: s.start_ns,
                         duration_ns: s.duration_ns,
+                        attributes: selected
+                            .iter()
+                            .filter_map(|attr| {
+                                let value = eval
+                                    .field(&Field::Attribute(attr.clone()), i)
+                                    .into_iter()
+                                    .next()?;
+                                Some((attr.name.clone(), value))
+                            })
+                            .collect(),
                     }
                 })
                 .collect(),
