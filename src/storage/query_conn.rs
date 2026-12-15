@@ -191,7 +191,7 @@ impl Storage {
         result
     }
 
-    fn open_scoped_query_connection(&self) -> Result<Connection> {
+    pub(super) fn open_scoped_query_connection(&self) -> Result<Connection> {
         // Attached schemas, extensions and the database-wide settings from
         // `configure_base_connection` are inherited; do not SET them again here.
         let parent = self.reader.lock_or_poisoned();
