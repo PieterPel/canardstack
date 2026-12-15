@@ -112,9 +112,10 @@ fn configure_object_store_credentials(
         }
     }
     // The azure extension's default transport looks for the CA bundle at a path Debian
-    // lacks ("Problem with the SSL CA cert"); DuckDB's own curl finds it.
+    // lacks ("Problem with the SSL CA cert"); DuckDB's own curl finds it. GLOBAL: the
+    // query connections are clones, which keep database settings but not a session's.
     if kind == ObjectStore::Azure {
-        conn.execute_batch("SET azure_transport_option_type = 'curl';")?;
+        conn.execute_batch("SET GLOBAL azure_transport_option_type = 'curl';")?;
     }
     let secret = match (kind, azure_connection_string) {
         (ObjectStore::Azure, Some(connection_string)) => {
