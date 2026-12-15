@@ -6,5 +6,5 @@ mod router;
 mod server;
 
 pub use response::HttpResponse;
-pub use router::route;
-pub use server::{serve, serve_until};
+pub use router::{record_point_in_time_gauges, route};
+pub use server::{serve, serve_listener, serve_until};

@@ -1,0 +1,560 @@
+{
+  "stack": "canardstack-pg",
+  "started": "2026-11-10T12:03:50+0100",
+  "workload": {
+    "seed": 1,
+    "services": 5,
+    "records": 200000,
+    "users": 0,
+    "intents": "all",
+    "totals": {
+      "logs": 1000000,
+      "gauge_points": 1000000,
+      "sum_points": 1000000,
+      "spans": 2000000
+    }
+  },
+  "environment": {
+    "host": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
+    "podman_vm": "applehv 4 CPU / 8 GiB",
+    "images": "# Pinned image tags for the comparison. Bump deliberately and record in results.\nLOKI_IMAGE=docker.io/grafana/loki:3.7.9\nTEMPO_IMAGE=docker.io/grafana/tempo:2.9.5\nMIMIR_IMAGE=docker.io/grafana/mimir:2.17.9\nVM_IMAGE=docker.io/victoriametrics/victoria-metrics:v1.155.0\nVL_IMAGE=docker.io/victoriametrics/victoria-logs:v1.53.0\nVT_IMAGE=docker.io/victoriametrics/victoria-traces:v0.12.1\nDUCKDB_OTLP_IMAGE=ghcr.io/smithclay/duckdb-otlp:0.7.3\nGRAFANA_IMAGE=docker.io/grafana/grafana-oss:12.4.3\nGRAFANA_RENDERER_IMAGE=docker.io/grafana/grafana-image-renderer:v5.12.10\nPOSTGRES_IMAGE=docker.io/library/postgres:17\n",
+    "image_ids": {
+      "bench-canardstack-pg_postgres_1": "bbdfc26f27f4",
+      "bench-canardstack-pg_ingest_1": "8c73ede94eae",
+      "bench-canardstack-pg_canardstack_1": "deeaa4982382"
+    },
+    "git": {
+      "sha": "272b6c119b3eea4e56af427709e514e456d25350",
+      "dirty": true
+    },
+    "resource_budget": "2 CPUs / 3 GiB per stack, enforced on the whole pod (--infra=false --share= --cpus=2 --memory=3g)",
+    "rounds": {
+      "warmup": 1,
+      "timed": 3,
+      "runs_per_round": 5
+    },
+    "background_cpu_pct_mean": 0.0,
+    "note": "one benchmark stack at a time on the same VM; containers outside the stack (a developer compose stack) may be running, see background_cpu_pct_mean",
+    "vm_clock_skew_s": {
+      "start": 0.12336993217468262,
+      "end": 0.10001802444458008
+    },
+    "grafana_in_path": false,
+    "collector_in_path": false
+  },
+  "unsupported": {},
+  "ingest": {
+    "logs": {
+      "batches": 5000,
+      "statuses": {
+        "202": 5000
+      },
+      "seconds": 16.320832958008396,
+      "accepted_rows_per_s": 61271.382568088506,
+      "finished_at": 1794308516.628601
+    },
+    "metrics": {
+      "batches": 5000,
+      "statuses": {
+        "202": 5000
+      },
+      "seconds": 15.241205334008555,
+      "accepted_rows_per_s": 131223.21733552712,
+      "finished_at": 1794308531.870226
+    },
+    "traces": {
+      "batches": 5000,
+      "statuses": {
+        "202": 5000
+      },
+      "seconds": 35.371322666993365,
+      "accepted_rows_per_s": 56542.98027894483,
+      "finished_at": 1794308567.242218
+    }
+  },
+  "visibility": {
+    "logs": {
+      "visible_seconds_after_accept": 51.17076396942139,
+      "timed_out": false
+    },
+    "metrics": {
+      "visible_seconds_after_accept": 39.90953612327576,
+      "timed_out": false
+    },
+    "traces": {
+      "visible_seconds_after_accept": 6.675943851470947,
+      "timed_out": false
+    }
+  },
+  "settle": {
+    "log_count_over_time": {
+      "seconds_after_accept": 58.05882406234741,
+      "timed_out": false
+    },
+    "log_count_all": {
+      "seconds_after_accept": 58.45117902755737,
+      "timed_out": false
+    },
+    "log_count_by_service": {
+      "seconds_after_accept": 58.85623097419739,
+      "timed_out": false
+    },
+    "log_regex_count": {
+      "seconds_after_accept": 59.71523189544678,
+      "timed_out": false
+    },
+    "log_newest": {
+      "seconds_after_accept": 59.92456889152527,
+      "timed_out": false
+    },
+    "metric_sum_over_time": {
+      "seconds_after_accept": 45.21666717529297,
+      "timed_out": false
+    },
+    "metric_count_over_time": {
+      "seconds_after_accept": 45.8392550945282,
+      "timed_out": false
+    },
+    "metric_max_counter": {
+      "seconds_after_accept": 46.5621612071991,
+      "timed_out": false
+    },
+    "metric_sum_all": {
+      "seconds_after_accept": 47.192230224609375,
+      "timed_out": false
+    },
+    "trace_search": {
+      "seconds_after_accept": 14.59067702293396,
+      "timed_out": false
+    }
+  },
+  "queries": {
+    "clients_1": {
+      "log_lines": {
+        "signal": "logs",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 18.982124995091,
+          "p95": 63.64916599704884,
+          "p99": 103.72850000567269,
+          "max": 103.72850000567269,
+          "mean": 32.678830399527214
+        },
+        "round_p50_ms": [
+          15.442042000358924,
+          23.95454200450331,
+          61.91891599155497
+        ],
+        "throughput_qps": 45.311368531706194
+      },
+      "log_error_lines": {
+        "signal": "logs",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 18.166624999139458,
+          "p95": 22.668833000352606,
+          "p99": 25.24495800025761,
+          "max": 25.24495800025761,
+          "mean": 18.725194265910734
+        },
+        "round_p50_ms": [
+          17.410415995982476,
+          19.07445798860863,
+          20.56491699477192
+        ],
+        "throughput_qps": 53.275440685245684
+      },
+      "gauge_range_max": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 161.00670800369699,
+          "p95": 196.27479200426023,
+          "p99": 222.44612500071526,
+          "max": 222.44612500071526,
+          "mean": 167.7662999330399
+        },
+        "round_p50_ms": [
+          161.00670800369699,
+          145.77133300190326,
+          161.2604160036426
+        ],
+        "throughput_qps": 5.823627936136294
+      },
+      "gauge_last": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 43.795958001283,
+          "p95": 49.65049999009352,
+          "p99": 63.368791990797035,
+          "max": 63.368791990797035,
+          "mean": 44.8909749975428
+        },
+        "round_p50_ms": [
+          43.795958001283,
+          42.72908299753908,
+          45.72974999609869
+        ],
+        "throughput_qps": 22.92221575451162
+      },
+      "sum_last": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 45.2287499938393,
+          "p95": 57.4485840043053,
+          "p99": 60.398832996725105,
+          "max": 60.398832996725105,
+          "mean": 48.24797500138326
+        },
+        "round_p50_ms": [
+          44.72616700513754,
+          49.55908301053569,
+          45.2287499938393
+        ],
+        "throughput_qps": 20.74724669656648
+      },
+      "gauge_points": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 170.6994999985909,
+          "p95": 209.2185000074096,
+          "p99": 216.7436669988092,
+          "max": 216.7436669988092,
+          "mean": 180.27566946693696
+        },
+        "round_p50_ms": [
+          193.6419580015354,
+          170.6994999985909,
+          166.93616699194536
+        ],
+        "throughput_qps": 5.601153356315023
+      },
+      "trace_by_id": {
+        "signal": "traces",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 101.93745799188036,
+          "p95": 108.92237500229385,
+          "p99": 127.36433300597128,
+          "max": 127.36433300597128,
+          "mean": 103.46397773052256
+        },
+        "round_p50_ms": [
+          102.08212499856018,
+          101.16758300864603,
+          105.0274159933906
+        ],
+        "throughput_qps": 9.766416613721004
+      },
+      "log_count_over_time": {
+        "signal": "logs",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 69.18016700365115,
+          "p95": 88.47108400368597,
+          "p99": 100.43216600024607,
+          "max": 100.43216600024607,
+          "mean": 71.59006933507044
+        },
+        "round_p50_ms": [
+          87.94816699810326,
+          63.30983299994841,
+          65.33812500128988
+        ],
+        "throughput_qps": 14.91438399370347
+      },
+      "log_count_all": {
+        "signal": "logs",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 77.71670899819583,
+          "p95": 95.19358299439773,
+          "p99": 165.10591701080557,
+          "max": 165.10591701080557,
+          "mean": 82.32581393191747
+        },
+        "round_p50_ms": [
+          83.83212499029469,
+          67.936749997898,
+          71.01033399521839
+        ],
+        "throughput_qps": 13.630689886584479
+      },
+      "log_count_by_service": {
+        "signal": "logs",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 81.0371249972377,
+          "p95": 91.17770900775213,
+          "p99": 91.90566700999625,
+          "max": 91.90566700999625,
+          "mean": 80.04838040311976
+        },
+        "round_p50_ms": [
+          81.0371249972377,
+          76.00625000486616,
+          86.85841600527056
+        ],
+        "throughput_qps": 12.877545488728893
+      },
+      "log_regex_count": {
+        "signal": "logs",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 187.91483300446998,
+          "p95": 234.66183300479315,
+          "p99": 354.2423330072779,
+          "max": 354.2423330072779,
+          "mean": 201.5110555997429
+        },
+        "round_p50_ms": [
+          181.2987089942908,
+          187.78183299582452,
+          197.73508299840614
+        ],
+        "throughput_qps": 4.92594640050098
+      },
+      "log_newest": {
+        "signal": "logs",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 68.36987499264069,
+          "p95": 560.7644580013584,
+          "p99": 959.0313750086352,
+          "max": 959.0313750086352,
+          "mean": 175.72981966659427
+        },
+        "round_p50_ms": [
+          210.04283300135285,
+          68.36987499264069,
+          53.79470899060834
+        ],
+        "throughput_qps": 14.635893724059558
+      },
+      "metric_sum_over_time": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 146.25104199512862,
+          "p95": 197.25154200568795,
+          "p99": 314.3659579945961,
+          "max": 314.3659579945961,
+          "mean": 159.3400916647321
+        },
+        "round_p50_ms": [
+          124.39537499449216,
+          170.25258399371523,
+          133.13341600587592
+        ],
+        "throughput_qps": 6.5778384399795815
+      },
+      "metric_count_over_time": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 124.27058300818317,
+          "p95": 142.97237498976756,
+          "p99": 159.65341600531247,
+          "max": 159.65341600531247,
+          "mean": 127.35675820052468
+        },
+        "round_p50_ms": [
+          118.27929099672474,
+          133.73270900046919,
+          124.93950000498444
+        ],
+        "throughput_qps": 7.68587668276598
+      },
+      "metric_max_counter": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 144.42558400332928,
+          "p95": 210.31179100100417,
+          "p99": 231.26649999176152,
+          "max": 231.26649999176152,
+          "mean": 159.48682500068875
+        },
+        "round_p50_ms": [
+          135.2080000069691,
+          144.42558400332928,
+          170.55212499690242
+        ],
+        "throughput_qps": 6.2906774152503
+      },
+      "metric_sum_all": {
+        "signal": "metrics",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 121.78662499354687,
+          "p95": 129.0812079969328,
+          "p99": 132.88099999772385,
+          "max": 132.88099999772385,
+          "mean": 121.64166959992144
+        },
+        "round_p50_ms": [
+          121.78662499354687,
+          122.8548340004636,
+          117.27558300481178
+        ],
+        "throughput_qps": 8.224659874376279
+      },
+      "trace_search": {
+        "signal": "traces",
+        "clients": 1,
+        "rounds": 3,
+        "runs": 15,
+        "ok": 15,
+        "wrong": 0,
+        "errors": 0,
+        "first_wrong": null,
+        "first_error": null,
+        "latency_ms": {
+          "p50": 601.2393749988405,
+          "p95": 1201.5973750094417,
+          "p99": 1362.921958003426,
+          "max": 1362.921958003426,
+          "mean": 694.8979944679498
+        },
+        "round_p50_ms": [
+          582.1697079954902,
+          561.3343329896452,
+          725.4037920065457
+        ],
+        "throughput_qps": 1.6477766241050453
+      }
+    }
+  },
+  "containers": {
+    "bench-canardstack-pg_canardstack_1": {
+      "cpu_mean_pct": 13.502409347300565,
+      "cpu_max_pct": 38.69,
+      "mem_max_mb": 267.0
+    },
+    "bench-canardstack-pg_ingest_1": {
+      "cpu_mean_pct": 14.339637389202258,
+      "cpu_max_pct": 19.12,
+      "mem_max_mb": 1052.0
+    },
+    "bench-canardstack-pg_postgres_1": {
+      "cpu_mean_pct": 1.9907171635777599,
+      "cpu_max_pct": 2.24,
+      "mem_max_mb": 48.13
+    }
+  }
+}

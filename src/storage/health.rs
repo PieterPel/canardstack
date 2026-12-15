@@ -133,15 +133,16 @@ impl Storage {
         })
     }
 
+    /// Reads a row the way a query does, on a query connection: a catalog that
+    /// answers while the data files cannot be read is not healthy.
     fn check_health_target(&self) -> Result<()> {
-        let conn = self.reader.lock_or_poisoned();
-        conn.query_row("SELECT 1", [], |_| Ok(()))?;
+        let conn = self.open_scoped_query_connection()?;
         let sql = format!(
-            "SELECT * FROM {}{} LIMIT 0",
+            "SELECT count(*) FROM (SELECT 1 FROM {}{} LIMIT 1)",
             self.target_prefix,
             StorageSignal::Logs.as_str()
         );
-        let _stmt = conn.prepare(&sql)?;
+        conn.query_row(&sql, [], |_| Ok(()))?;
         Ok(())
     }
 }

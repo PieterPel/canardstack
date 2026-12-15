@@ -13,6 +13,7 @@ mod ducklake;
 mod health;
 mod metadata;
 mod query_conn;
+pub(crate) use query_conn::QueryExecution;
 pub(crate) mod schema;
 
 use ducklake::{
@@ -67,9 +68,16 @@ pub struct Storage {
     target_prefix: String,
     mode: String,
     catalog_name: String,
+    /// Statements that re-attach the DuckLake catalog after a stale-cache failure.
+    reattach_sql: String,
+    /// Local database to `USE` while the DuckLake catalog is detached.
+    home_catalog: String,
     postgres_catalog_configured: bool,
     local_storage_dir: PathBuf,
     last_error: Mutex<Option<String>>,
+    /// The `memory_limit` last applied. It is a database-wide setting, so a query only issues a
+    /// `SET` when its limit differs, instead of writing shared config on every query.
+    applied_memory_limit: Mutex<Option<String>>,
     /// Cache-invalidation token for discovery metadata. In query-only mode this
     /// process does not maintain `metadata_summary`, so the token is stable for
     /// the lifetime of the process.
@@ -104,6 +112,8 @@ impl Storage {
         configure_base_connection(&conn)?;
         configure_write_connection(&conn, &config.operator.duckdb_write_memory_limit)?;
 
+        let home_catalog: String =
+            conn.query_row("SELECT current_database()", [], |row| row.get(0))?;
         attach_ducklake_connection(&conn, config).context(
             "DuckLake attach failed. Fix the catalog config (URI, token, network, or extension path) and restart.",
         )?;
@@ -121,9 +131,12 @@ impl Storage {
             target_prefix,
             mode,
             catalog_name: DUCKLAKE_CATALOG_NAME.to_string(),
+            reattach_sql: plan.sql,
+            home_catalog,
             postgres_catalog_configured: config.operator.postgres_dsn.is_some(),
             local_storage_dir: config.operator.local_storage_dir.clone(),
             last_error: Mutex::new(None),
+            applied_memory_limit: Mutex::new(None),
             metadata_generation: AtomicU64::new(0),
         })
     }
@@ -133,7 +146,8 @@ impl Storage {
 mod tests {
     use super::ducklake::configure_object_store_for_data_path;
     use super::ducklake::{
-        build_ducklake_attach_plan, object_store_kind, object_store_secret_sql, ObjectStore,
+        azure_connection_string_secret_sql, build_ducklake_attach_plan, object_store_kind,
+        object_store_secret_sql, ObjectStore,
     };
     use super::*;
     use tempfile::tempdir;
@@ -394,7 +408,31 @@ mod tests {
         assert_eq!(object_store_kind("s3a://bucket/x"), Some(ObjectStore::S3));
         assert_eq!(object_store_kind("gcs://bucket/p/"), Some(ObjectStore::Gcs));
         assert_eq!(object_store_kind("gs://bucket/p/"), Some(ObjectStore::Gcs));
+        assert_eq!(
+            object_store_kind("az://container/p/"),
+            Some(ObjectStore::Azure)
+        );
+        assert_eq!(
+            object_store_kind("azure://container/p/"),
+            Some(ObjectStore::Azure)
+        );
+        assert_eq!(
+            object_store_kind("abfss://container@account.dfs.core.windows.net/p/"),
+            Some(ObjectStore::Azure)
+        );
         assert_eq!(object_store_kind("/var/lib/canardstack/storage"), None);
+    }
+
+    #[test]
+    fn azure_secret_uses_connection_string_or_credential_chain() {
+        assert_eq!(
+            azure_connection_string_secret_sql("BlobEndpoint=https://a.blob.core.windows.net;SharedAccessSignature=sv=1&sig=x'y"),
+            "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, CONNECTION_STRING 'BlobEndpoint=https://a.blob.core.windows.net;SharedAccessSignature=sv=1&sig=x''y');"
+        );
+        assert_eq!(
+            object_store_secret_sql(ObjectStore::Azure, None),
+            "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, PROVIDER credential_chain);"
+        );
     }
 
     #[test]

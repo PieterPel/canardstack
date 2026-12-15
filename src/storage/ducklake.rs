@@ -30,7 +30,11 @@ pub(super) fn attach_ducklake_connection(conn: &Connection, config: &Config) -> 
         conn.execute_batch("INSTALL postgres; LOAD postgres;")?;
     }
     if let Some(kind) = plan.object_store {
-        configure_object_store_credentials(conn, kind)?;
+        configure_object_store_credentials(
+            conn,
+            kind,
+            config.operator.ducklake_azure_connection_string.as_deref(),
+        )?;
     }
     conn.execute_batch(&plan.sql)?;
     Ok(())
@@ -42,6 +46,7 @@ pub(super) fn attach_ducklake_connection(conn: &Connection, config: &Config) -> 
 pub(super) enum ObjectStore {
     S3,
     Gcs,
+    Azure,
 }
 
 pub(super) fn object_store_kind(data_path: &str) -> Option<ObjectStore> {
@@ -50,6 +55,11 @@ pub(super) fn object_store_kind(data_path: &str) -> Option<ObjectStore> {
         Some(ObjectStore::S3)
     } else if lower.starts_with("gcs://") || lower.starts_with("gs://") {
         Some(ObjectStore::Gcs)
+    } else if ["az://", "azure://", "abfss://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+    {
+        Some(ObjectStore::Azure)
     } else {
         None
     }
@@ -72,21 +82,48 @@ pub(super) fn object_store_secret_sql(kind: ObjectStore, region: Option<&str>) -
             )
         }
         ObjectStore::Gcs => "CREATE OR REPLACE SECRET canardstack_object_store (TYPE gcs, PROVIDER credential_chain);".to_string(),
+        ObjectStore::Azure => "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, PROVIDER credential_chain);".to_string(),
     }
 }
 
-fn configure_object_store_credentials(conn: &Connection, kind: ObjectStore) -> Result<()> {
-    // httpfs provides the s3:// / gcs:// filesystems; the aws extension provides
-    // the S3 credential_chain provider. Both are baked into the runtime image by
-    // install_ducklake_extension, so LOAD succeeds offline; INSTALL is a fallback.
-    if conn.execute_batch("LOAD httpfs;").is_err() {
-        conn.execute_batch("INSTALL httpfs; LOAD httpfs;")?;
+pub(super) fn azure_connection_string_secret_sql(connection_string: &str) -> String {
+    format!(
+        "CREATE OR REPLACE SECRET canardstack_object_store (TYPE azure, CONNECTION_STRING '{}');",
+        sql_string(connection_string)
+    )
+}
+
+fn configure_object_store_credentials(
+    conn: &Connection,
+    kind: ObjectStore,
+    azure_connection_string: Option<&str>,
+) -> Result<()> {
+    // httpfs provides the s3:// / gcs:// filesystems, aws the S3 credential_chain
+    // provider and azure the az:// filesystem. They are baked into the runtime image
+    // by install_ducklake_extension, so LOAD succeeds offline; INSTALL is a fallback.
+    let extensions: &[&str] = match kind {
+        ObjectStore::S3 => &["httpfs", "aws"],
+        ObjectStore::Gcs => &["httpfs"],
+        ObjectStore::Azure => &["azure"],
+    };
+    for extension in extensions {
+        if conn.execute_batch(&format!("LOAD {extension};")).is_err() {
+            conn.execute_batch(&format!("INSTALL {extension}; LOAD {extension};"))?;
+        }
     }
-    if matches!(kind, ObjectStore::S3) && conn.execute_batch("LOAD aws;").is_err() {
-        conn.execute_batch("INSTALL aws; LOAD aws;")?;
+    // The azure extension's default transport looks for the CA bundle at a path Debian
+    // lacks ("Problem with the SSL CA cert"); DuckDB's own curl finds it. GLOBAL: the
+    // query connections are clones, which keep database settings but not a session's.
+    if kind == ObjectStore::Azure {
+        conn.execute_batch("SET GLOBAL azure_transport_option_type = 'curl';")?;
     }
-    let region = object_store_region();
-    conn.execute_batch(&object_store_secret_sql(kind, region.as_deref()))?;
+    let secret = match (kind, azure_connection_string) {
+        (ObjectStore::Azure, Some(connection_string)) => {
+            azure_connection_string_secret_sql(connection_string)
+        }
+        _ => object_store_secret_sql(kind, object_store_region().as_deref()),
+    };
+    conn.execute_batch(&secret)?;
     Ok(())
 }
 
@@ -114,10 +151,11 @@ pub fn configure_object_store_for_data_path(
 ) -> Result<Option<&'static str>> {
     match object_store_kind(data_path) {
         Some(kind) => {
-            configure_object_store_credentials(conn, kind)?;
+            configure_object_store_credentials(conn, kind, None)?;
             Ok(Some(match kind {
                 ObjectStore::S3 => "s3",
                 ObjectStore::Gcs => "gcs",
+                ObjectStore::Azure => "azure",
             }))
         }
         None => Ok(None),
@@ -313,10 +351,22 @@ pub(super) fn configure_extension_directory(
     Ok(())
 }
 
+/// Database-wide settings, applied once before any query connection exists. DuckDB keeps
+/// `disabled_optimizers`, `preserve_insertion_order` and `threads` in the shared database config, and
+/// every cloned connection inherits them. Re-issuing a `SET` per query races with other queries'
+/// optimizers reading the same config, which crashes the process under concurrent load.
 pub(super) fn configure_base_connection(conn: &Connection) -> Result<()> {
+    // late_materialization rewrites ORDER BY ... LIMIT into two table scans, and
+    // each DuckLake scan costs extra catalog round trips (5 more per query against
+    // a remote catalog). Measured on a 3M-row table it saves under 15%, which is
+    // far less than those round trips cost, so keep it off.
     conn.execute_batch(&format!(
-        "SET preserve_insertion_order=false;\nPRAGMA threads={DUCKDB_THREADS};"
+        "SET preserve_insertion_order=false;\nSET disabled_optimizers='late_materialization';\nPRAGMA threads={DUCKDB_THREADS};"
     ))?;
+    // A DuckDB with the ICU extension (every prebuilt libduckdb) converts TIMESTAMPTZ through the
+    // host's local zone; pin UTC so results do not depend on where the server runs. A build
+    // without ICU has no such setting and is already UTC, so a failure here is expected.
+    let _ = conn.execute_batch("SET GLOBAL TimeZone='UTC';");
     Ok(())
 }
 

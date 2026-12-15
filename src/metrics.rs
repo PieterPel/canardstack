@@ -18,16 +18,43 @@ impl Default for Metrics {
     }
 }
 
+/// Upper bounds, in seconds, of the duration histograms; up to a minute, the
+/// longest a query is allowed.
+pub const DURATION_BUCKETS: [f64; 12] = [
+    0.005, 0.025, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0,
+];
+
 #[derive(Default)]
 struct MetricsInner {
     counters: BTreeMap<MetricId, u64>,
     gauges: BTreeMap<MetricId, f64>,
+    histograms: BTreeMap<MetricId, Histogram>,
+}
+
+/// Per bucket, not cumulative; the last slot is above the highest bound.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Histogram {
+    pub bucket_counts: [u64; DURATION_BUCKETS.len() + 1],
+    pub count: u64,
+    pub sum: f64,
+}
+
+impl Histogram {
+    fn observe(&mut self, seconds: f64) {
+        let slot = DURATION_BUCKETS
+            .iter()
+            .position(|bound| seconds <= *bound)
+            .unwrap_or(DURATION_BUCKETS.len());
+        self.bucket_counts[slot] += 1;
+        self.count += 1;
+        self.sum += seconds;
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-struct MetricId {
-    name: String,
-    labels: Vec<(String, String)>,
+pub struct MetricId {
+    pub name: String,
+    pub labels: Vec<(String, String)>,
 }
 
 impl MetricId {
@@ -42,16 +69,22 @@ impl MetricId {
     }
 
     fn render_prometheus(&self) -> String {
-        if self.labels.is_empty() {
-            return self.name.clone();
-        }
-        let rendered = self
+        self.render_prometheus_as(&self.name, None)
+    }
+
+    fn render_prometheus_as(&self, name: &str, le: Option<&str>) -> String {
+        let mut labels = self
             .labels
             .iter()
             .map(|(key, value)| format!("{key}=\"{}\"", escape_label_value(value)))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!("{}{{{rendered}}}", self.name)
+            .collect::<Vec<_>>();
+        if let Some(le) = le {
+            labels.push(format!("le=\"{le}\""));
+        }
+        if labels.is_empty() {
+            return name.to_string();
+        }
+        format!("{name}{{{}}}", labels.join(","))
     }
 }
 
@@ -236,15 +269,13 @@ impl Metrics {
     pub fn observe_seconds(&self, name: MetricName, labels: &[(&str, &str)], seconds: f64) {
         assert_eq!(name.shape(), MetricShape::Observation);
         validate_metric_labels(name, labels);
-        let count_id = MetricId::new(&format!("{}_count", name.as_str()), labels);
-        let sum_id = MetricId::new(&format!("{}_sum", name.as_str()), labels);
-        {
-            let mut inner = self.shard_for(&count_id).lock_or_poisoned();
-            *inner.counters.entry(count_id).or_default() += 1;
-        }
-        let mut inner = self.shard_for(&sum_id).lock_or_poisoned();
-        let current = inner.gauges.get(&sum_id).copied().unwrap_or(0.0);
-        inner.gauges.insert(sum_id, current + seconds);
+        let metric_id = MetricId::new(name.as_str(), labels);
+        self.shard_for(&metric_id)
+            .lock_or_poisoned()
+            .histograms
+            .entry(metric_id)
+            .or_default()
+            .observe(seconds);
     }
 
     pub fn observe_query_route_phase_seconds(
@@ -286,7 +317,11 @@ impl Metrics {
     }
 
     pub fn render_prometheus(&self) -> String {
-        let (counters, gauges) = self.merged_shards();
+        let Registry {
+            counters,
+            gauges,
+            histograms,
+        } = self.registry();
         let mut out = String::new();
         for (id, value) in &counters {
             out.push_str(&id.render_prometheus());
@@ -300,11 +335,45 @@ impl Metrics {
             out.push_str(&format!("{value:.6}"));
             out.push('\n');
         }
+        for (id, histogram) in &histograms {
+            let mut cumulative = 0;
+            let bounds = DURATION_BUCKETS
+                .iter()
+                .map(|bound| bound.to_string())
+                .chain(std::iter::once("+Inf".to_string()));
+            for (bound, count) in bounds.zip(histogram.bucket_counts) {
+                cumulative += count;
+                let bucket = format!("{}_bucket", id.name);
+                out.push_str(&id.render_prometheus_as(&bucket, Some(&bound)));
+                out.push_str(&format!(" {cumulative}\n"));
+            }
+            let sum = format!("{}_sum", id.name);
+            out.push_str(&id.render_prometheus_as(&sum, None));
+            out.push_str(&format!(" {:.6}\n", histogram.sum));
+            let count = format!("{}_count", id.name);
+            out.push_str(&id.render_prometheus_as(&count, None));
+            out.push_str(&format!(" {}\n", histogram.count));
+        }
         out
     }
 
     pub fn snapshot(&self) -> Vec<MetricSample> {
-        let (counters, gauges) = self.merged_shards();
+        let Registry {
+            counters,
+            gauges,
+            histograms,
+        } = self.registry();
+        let histogram_parts = histograms.iter().flat_map(|(id, histogram)| {
+            let labels = metric_labels_map(id);
+            [
+                MetricSample::counter(
+                    format!("{}_count", id.name),
+                    labels.clone(),
+                    histogram.count as f64,
+                ),
+                MetricSample::gauge(format!("{}_sum", id.name), labels, histogram.sum),
+            ]
+        });
         counters
             .iter()
             .map(|(id, value)| {
@@ -313,29 +382,43 @@ impl Metrics {
             .chain(gauges.iter().map(|(id, value)| {
                 MetricSample::gauge(id.name.clone(), metric_labels_map(id), *value)
             }))
+            .chain(histogram_parts)
             .collect()
     }
 
-    fn merged_shards(&self) -> (BTreeMap<MetricId, u64>, BTreeMap<MetricId, f64>) {
-        let mut counters: BTreeMap<MetricId, u64> = BTreeMap::new();
-        let mut gauges: BTreeMap<MetricId, f64> = BTreeMap::new();
+    /// Every series, merged across shards.
+    pub fn registry(&self) -> Registry {
+        let mut registry = Registry::default();
         for shard in &self.shards {
             let inner = shard.lock_or_poisoned();
-            counters.extend(
+            registry.counters.extend(
                 inner
                     .counters
                     .iter()
                     .map(|(key, value)| (key.clone(), *value)),
             );
-            gauges.extend(
+            registry.gauges.extend(
                 inner
                     .gauges
                     .iter()
                     .map(|(key, value)| (key.clone(), *value)),
             );
+            registry.histograms.extend(
+                inner
+                    .histograms
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
         }
-        (counters, gauges)
+        registry
     }
+}
+
+#[derive(Default)]
+pub struct Registry {
+    pub counters: BTreeMap<MetricId, u64>,
+    pub gauges: BTreeMap<MetricId, f64>,
+    pub histograms: BTreeMap<MetricId, Histogram>,
 }
 
 pub struct Timer {
@@ -416,6 +499,7 @@ mod snapshot_tests {
         let base = head
             .strip_suffix("_count")
             .or_else(|| head.strip_suffix("_sum"))
+            .or_else(|| head.strip_suffix("_bucket"))
             .unwrap_or(head);
         Some(base.to_string())
     }
@@ -526,6 +610,29 @@ mod snapshot_tests {
             .map(|name| name.as_str().to_string())
             .collect::<BTreeSet<_>>();
         assert_eq!(registry, expected_surface());
+    }
+
+    #[test]
+    fn durations_render_as_cumulative_histograms() {
+        let metrics = Metrics::default();
+        for seconds in [0.01, 0.01, 0.3, 90.0] {
+            metrics.query_request("/api/v1/query", 200, "ok", seconds);
+        }
+        let rendered = metrics.render_prometheus();
+        let line = |le: &str| {
+            format!(
+                "canardstack_query_duration_seconds_bucket{{route_template=\"/api/v1/query\",le=\"{le}\"}}"
+            )
+        };
+
+        assert!(rendered.contains(&format!("{} 0\n", line("0.005"))));
+        assert!(rendered.contains(&format!("{} 2\n", line("0.025"))));
+        assert!(rendered.contains(&format!("{} 3\n", line("0.5"))));
+        assert!(rendered.contains(&format!("{} 3\n", line("60"))));
+        assert!(rendered.contains(&format!("{} 4\n", line("+Inf"))));
+        assert!(rendered.contains(
+            "canardstack_query_duration_seconds_count{route_template=\"/api/v1/query\"} 4\n"
+        ));
     }
 
     #[test]
