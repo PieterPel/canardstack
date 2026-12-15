@@ -1,4 +1,5 @@
 use canardstack::cli::healthcheck;
+use canardstack::metrics_export::MetricsExporter;
 use canardstack::{http, init_logging, AppState, Config};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,10 +29,20 @@ fn main() -> anyhow::Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;
+            let exporter = MetricsExporter::from_env()?.map(Arc::new);
             let result = runtime.block_on(async move {
-                let state = tokio::task::spawn_blocking(move || AppState::new(config)).await??;
+                let state =
+                    Arc::new(tokio::task::spawn_blocking(move || AppState::new(config)).await??);
+                if let Some(exporter) = &exporter {
+                    tokio::spawn(Arc::clone(exporter).run(Arc::clone(&state)));
+                }
                 let shutdown = shutdown_signal()?;
-                http::serve_until(Arc::new(state), shutdown).await
+                let served = http::serve_until(Arc::clone(&state), shutdown).await;
+                // Scaling to zero stops it here: report the last interval too.
+                if let Some(exporter) = &exporter {
+                    exporter.push(&state).await;
+                }
+                served
             });
             runtime.shutdown_timeout(Duration::from_secs(30));
             result

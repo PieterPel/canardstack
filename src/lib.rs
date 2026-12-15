@@ -8,6 +8,7 @@ pub mod http;
 pub mod logging;
 pub mod metadata;
 pub mod metrics;
+pub mod metrics_export;
 pub mod query;
 pub(crate) mod semantic_labels;
 pub mod signal;

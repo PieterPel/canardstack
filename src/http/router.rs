@@ -53,8 +53,7 @@ fn route_inner(
             return HttpResponse::json(if ok { 200 } else { 503 }, body);
         }
         ("GET", "/metrics") => {
-            state.admission.record_metrics(&state.metrics);
-            record_storage_operator_gauges(state);
+            record_point_in_time_gauges(state);
             return HttpResponse::text(
                 200,
                 "text/plain; charset=utf-8",
@@ -100,6 +99,12 @@ fn admin_health_response(
 
 fn storage_signal_gauge(metrics: &Metrics, name: MetricName, storage_signal: &str, value: f64) {
     metrics.gauge(name, &[("storage_signal", storage_signal)], value);
+}
+
+/// Admission and storage gauges are read when asked for, not kept current.
+pub fn record_point_in_time_gauges(state: &AppState) {
+    state.admission.record_metrics(&state.metrics);
+    record_storage_operator_gauges(state);
 }
 
 pub(crate) fn record_storage_operator_gauges(state: &AppState) {
